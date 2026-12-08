@@ -17,14 +17,14 @@ public final class ContentStoreReader {
      * Streams a blob, for layers too large to hold in memory. The stream fails if the store ends
      * it before the size it reported.
      */
+    @SuppressWarnings("JdkObsolete") // SequenceInputStream takes an Enumeration; there is no Iterator overload.
     public java.io.InputStream open(String digest) {
         long size = stub.info(containerd.services.content.v1.InfoRequest.newBuilder()
                         .setDigest(digest).build())
                 .getInfo().getSize();
         var chunks = stub.read(containerd.services.content.v1.ReadContentRequest.newBuilder()
                 .setDigest(digest).setOffset(0).setSize(size).build());
-        // SequenceInputStream takes an Enumeration; there is no Iterator overload.
-        return new java.io.SequenceInputStream(new java.util.Enumeration<java.io.InputStream>() { // NOPMD
+        return new java.io.SequenceInputStream(new java.util.Enumeration<java.io.InputStream>() {
             long delivered;
 
             @Override
