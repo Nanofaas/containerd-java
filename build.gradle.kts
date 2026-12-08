@@ -23,7 +23,7 @@ plugins {
 }
 
 group = "io.github.nanofaas"
-version = "0.25.0"
+version = "0.26.0"
 
 val containerdApiVersion = "v2.2.1" // pinned containerd API; bump together with vendored protos
 val grpcVersion = "1.73.0"
@@ -35,7 +35,7 @@ val junitVersion = "5.11.4"
 val junitPlatformVersion = "1.11.4"
 val assertjVersion = "3.27.3"
 val javaxAnnotationVersion = "1.3.2"
-val libcniVersion = "0.24.0"
+val libcniVersion = "0.25.0"
 val spotbugsVersion = "4.10.4"
 val errorProneVersion = "2.50.0"
 
@@ -191,6 +191,10 @@ dependencies {
     "cniImplementation"("io.github.nanofaas:libcni-java:$libcniVersion")
     "cniImplementation"("org.slf4j:slf4j-api:$slf4jVersion")
 }
+
+// Unit tests cover the CNI adapter too, with a fake plugin executor instead of real plugins.
+sourceSets.test.get().compileClasspath += cni.output + configurations["cniRuntimeClasspath"]
+sourceSets.test.get().runtimeClasspath += cni.output + configurations["cniRuntimeClasspath"]
 
 val cniJar = tasks.register<Jar>("cniJar") {
     description = "The CNI networking implementation, as its own artifact"

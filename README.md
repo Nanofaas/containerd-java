@@ -80,7 +80,7 @@ an `exec` inside a task is a `Process`. See [Conceptual glossary](#conceptual-gl
 
 `build` also produces `-sources.jar` and `-javadoc.jar` alongside the main artifact.
 
-The Maven Central coordinate is `io.github.nanofaas:containerd-java:0.25.0`; see [publishing](#publishing-to-maven-central).
+The Maven Central coordinate is `io.github.nanofaas:containerd-java:0.26.0`; see [publishing](#publishing-to-maven-central).
 
 Changes between releases are listed in [CHANGELOG.md](CHANGELOG.md). Note that 0.3.0 requires Java 22 and carries other breaking
 changes; 0.2.0 did too.
@@ -431,7 +431,7 @@ It is a separate artifact on purpose: it pulls
 [libcni-java](https://github.com/Nanofaas/libcni-java) and, through it, Gson, and the core has no
 JSON dependency by design. Consumers who do not want CNI never see either.
 
-The CNI source set resolves `io.github.nanofaas:libcni-java:0.24.0` from Maven
+The CNI source set resolves `io.github.nanofaas:libcni-java:0.25.0` from Maven
 Central, without download credentials. This requires the first libcni Central
 release to be published before containerd's release workflow runs.
 To work on both libraries before publication, name a libcni-java checkout
@@ -542,9 +542,9 @@ licence. See [NOTICE](NOTICE).
 ## Recoverable lifecycle
 
 The libraries are available on Maven Central as
-`io.github.nanofaas:containerd-java:0.25.0` (core) and
-`io.github.nanofaas:containerd-java-cni:0.25.0` (core plus
-`io.github.nanofaas:libcni-java:0.24.0` transitively), without download credentials.
+`io.github.nanofaas:containerd-java:0.26.0` (core) and
+`io.github.nanofaas:containerd-java-cni:0.26.0` (core plus
+`io.github.nanofaas:libcni-java:0.25.0` transitively), without download credentials.
 Both include source/Javadoc artifacts;
 native reachability metadata ships in core and in the transitive libcni artifact.
 The previous `io.nanofaas:containerd-java:0.24.0` and
@@ -560,7 +560,7 @@ Consumers need only the CNI coordinate when networking is required:
 
 ```groovy
 repositories { mavenCentral() }
-dependencies { implementation 'io.github.nanofaas:containerd-java-cni:0.25.0' }
+dependencies { implementation 'io.github.nanofaas:containerd-java-cni:0.26.0' }
 ```
 
 Choose a persistent `ContainerdClient.builder().stateDirectory(path)`. The client scopes files as
@@ -613,7 +613,7 @@ publications, including their POMs, sources and Javadoc.
 
 See the companion library's [publishing guide](https://github.com/Nanofaas/libcni-java/blob/master/docs/publishing.md)
 for namespace verification, token/key setup and the first release order. Publish
-libcni `v0.24.0` before containerd `v0.25.0`: CI consumes libcni from Central.
+libcni `v0.25.0` before containerd `v0.26.0`: CI consumes libcni from Central.
 The existing workflow publishes only from a `v*` tag whose number matches
 `build.gradle.kts`, after its unit and integration/native jobs pass. Both core
 and CNI artifacts are released together by `publishAggregationToCentralPortal`.

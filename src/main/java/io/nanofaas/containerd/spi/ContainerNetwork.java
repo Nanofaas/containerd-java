@@ -23,7 +23,8 @@ public interface ContainerNetwork {
      * {@link #detach} first, because a failure part-way through may already have allocated an
      * address or created an interface.
      *
-     * @param containerId the container being attached
+     * @param containerId the attachment's identity: the container id with a suffix unique to this
+     *        attachment, recorded before the call and passed unchanged to {@link #detach}
      * @param network the network name from {@link io.nanofaas.containerd.ContainerSpec}
      * @param pid the task's init process; its network namespace is {@code /proc/<pid>/ns/net}
      * @return what the container got — the client writes the DNS into the container's
@@ -40,7 +41,8 @@ public interface ContainerNetwork {
      * time this runs the caller is usually already tearing things down, and a failure here would
      * replace whatever they were doing.
      *
-     * @param containerId the container being detached
+     * @param containerId the identity {@link #attach} was given (the bare container id for an
+     *        attachment recorded before identities were)
      * @param network the network name it was attached to
      * @param pid the task's init process, or {@code -1} if it is already gone
      */

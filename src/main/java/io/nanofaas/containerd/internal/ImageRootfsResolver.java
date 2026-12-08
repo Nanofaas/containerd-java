@@ -36,7 +36,23 @@ public final class ImageRootfsResolver {
      * @param chainId ChainID of the top layer, empty for a scratch image
      * @param config the image's entrypoint, cmd, env, user and working directory
      */
-    record ResolvedImage(String chainId, ImageConfig config) {
+    record ResolvedImage(String chainId, ImageConfig config, List<String> layerDigests) {
+        ResolvedImage(String chainId, ImageConfig config) {
+            this(chainId, config, List.of());
+        }
+    }
+
+    /**
+     * Numeric credentials for {@code user[:group]}, reading the image's account files from its
+     * layers when a part is a name (Nanofaas/nanofaas#337).
+     */
+    ImageUsers.User user(ResolvedImage image, String user) {
+        List<java.util.function.Supplier<java.io.InputStream>> layers = new ArrayList<>();
+        for (String digest : image.layerDigests().reversed()) {
+            layers.add(() -> content.open(digest));
+        }
+        var accounts = ImageUsers.accounts(layers);
+        return ImageUsers.resolve(user, accounts.passwd(), accounts.group());
     }
 
     /**
@@ -51,12 +67,13 @@ public final class ImageRootfsResolver {
                 .setName(imageName).build()).getImage();
 
         var top = JsonSupport.parse(json(content.read(image.getTarget().getDigest())));
-        String mediaType = field(top, "mediaType");
+        // The descriptor classifies the document; the body's own mediaType is optional (OCI
+        // image-spec v1.1 "SHOULD"), so it only stands in when the descriptor carries none.
+        String mediaType = mediaType(image.getTarget().getMediaType(), top);
         if (INDEX_MEDIA_TYPES.contains(mediaType)) {
-            // pick the first platform entry matching the host platform, else the first entry
-            String manifestDigest = pickPlatformManifest(top);
-            top = JsonSupport.parse(json(content.read(manifestDigest)));
-            mediaType = field(top, "mediaType");
+            var entry = pickPlatformManifest(top);
+            top = JsonSupport.parse(json(content.read(entry.getFieldsOrThrow(DIGEST).getStringValue())));
+            mediaType = mediaType(field(entry, "mediaType"), top);
         }
         if (!MANIFEST_MEDIA_TYPES.contains(mediaType)) {
             throw new IllegalStateException("unsupported manifest media type: " + mediaType);
@@ -72,7 +89,12 @@ public final class ImageRootfsResolver {
         for (var v : diffIds) {
             ids.add(v.getStringValue());
         }
-        return new ResolvedImage(ChainIds.chainId(ids), imageConfig(config));
+        List<String> layers = new ArrayList<>();
+        var manifestLayers = top.getFieldsOrDefault("layers", com.google.protobuf.Value.getDefaultInstance());
+        for (var layer : manifestLayers.getListValue().getValuesList()) {
+            layers.add(layer.getStructValue().getFieldsOrThrow(DIGEST).getStringValue());
+        }
+        return new ResolvedImage(ChainIds.chainId(ids), imageConfig(config), List.copyOf(layers));
     }
 
     /**
@@ -118,7 +140,11 @@ public final class ImageRootfsResolver {
      * naming nothing and pointing at nothing. Refusing here says which platform was wanted and
      * which the image actually offers.
      */
-    private static String pickPlatformManifest(com.google.protobuf.Struct index) {
+    private static String mediaType(String descriptor, com.google.protobuf.Struct body) {
+        return descriptor == null || descriptor.isEmpty() ? field(body, "mediaType") : descriptor;
+    }
+
+    private static com.google.protobuf.Struct pickPlatformManifest(com.google.protobuf.Struct index) {
         var manifests = index.getFieldsOrThrow("manifests").getListValue().getValuesList();
         if (manifests.isEmpty()) {
             throw new IllegalStateException("image index has no manifests");
@@ -131,7 +157,7 @@ public final class ImageRootfsResolver {
             String os = field(platform, "os");
             String architecture = field(platform, "architecture");
             if (os.equals(host.os()) && architecture.equals(host.architecture())) {
-                return m.getStructValue().getFieldsOrThrow(DIGEST).getStringValue();
+                return m.getStructValue();
             }
             // "unknown/unknown" entries are attestation manifests, not runnable images; leaving
             // them out of the message keeps it about what the caller could actually have asked for.

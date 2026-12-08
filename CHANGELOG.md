@@ -4,6 +4,30 @@ All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the major version is 0, minor
 versions may carry breaking changes.
 
+## [0.26.0]
+
+### Fixed
+
+- Images are classified by the media type of their descriptor (the Images/Get target or the
+  selected index entry); a manifest body may omit its optional `mediaType`.
+- A named image `USER` (`app`, `app:staff`, `1000:staff`) is resolved from the image's
+  `etc/passwd` and `etc/group`, read from its layers with whiteouts honoured, including the
+  user's supplementary groups. A name the image does not define now fails the create; it used
+  to run as uid 0.
+- `CniContainerNetwork` reports only the addresses of the container's own (sandbox) interface,
+  not a host-side interface listed in the same CNI result.
+- `CniContainerNetwork.detach` runs DEL with the configuration the ADD used (cached by
+  libcni-java 0.25.0), so editing the network no longer leaks the original allocation; an
+  attachment whose configuration was not recorded fails detach and stays pending.
+
+### Changed
+
+- Each CNI attachment gets its own durable identity (the container id plus a random suffix),
+  journaled before ADD and reused by DEL, so equal container ids in two containerd namespaces
+  no longer collide on a shared network. Attachments journaled before this release detach with
+  the bare container id they were attached with.
+- libcni-java 0.25.0.
+
 ## [0.24.0]
 
 ### Added

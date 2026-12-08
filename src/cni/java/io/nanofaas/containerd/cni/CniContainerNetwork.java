@@ -55,7 +55,7 @@ public final class CniContainerNetwork implements ContainerNetwork {
         this.configDir = b.configDir;
         this.interfaceName = b.interfaceName;
         this.cni = new CNIConfig(List.of(b.pluginDir.toString()), b.cacheDir.toString(),
-                new DefaultExec(b.pluginTimeout.toMillis()));
+                b.exec != null ? b.exec : new DefaultExec(b.pluginTimeout.toMillis()));
     }
 
     /** {@return a builder using the default CNI paths and interface name} */
@@ -66,8 +66,9 @@ public final class CniContainerNetwork implements ContainerNetwork {
     @Override
     public NetworkAttachment attach(String containerId, String network, int pid) {
         NetworkConfigList list = configuration(network);
-        Result result = cni.addNetworkList(list, runtimeConf(containerId, netnsOf(pid)));
-        NetworkAttachment attachment = toAttachment(result);
+        String netns = netnsOf(pid);
+        Result result = cni.addNetworkList(list, runtimeConf(containerId, netns));
+        NetworkAttachment attachment = toAttachment(result, interfaceName, netns);
         log.debug("attached {} to {}: {}", containerId, network, attachment);
         return attachment;
     }
@@ -81,7 +82,7 @@ public final class CniContainerNetwork implements ContainerNetwork {
      * the container is attached either way, and the caller finding out nothing about it is better
      * than a failed start.
      */
-    private static NetworkAttachment toAttachment(Result result) {
+    private static NetworkAttachment toAttachment(Result result, String ifName, String netns) {
         if (!(result instanceof CurrentResult current)) {
             log.warn("CNI returned {}, which this code cannot read; the container is attached but"
                     + " nothing is known about its addressing", result == null ? "nothing"
@@ -91,7 +92,15 @@ public final class CniContainerNetwork implements ContainerNetwork {
         List<String> addresses = new ArrayList<>();
         List<String> gateways = new ArrayList<>();
         if (current.ips != null) {
+            // A result may list host-side interfaces (a bridge, a veth peer) with addresses of their
+            // own. Only the container's interface is the container's address: the one in its
+            // sandbox, preferably under the name it was given. With no such association, every
+            // address is kept, as before.
+            int container = sandboxInterface(current, ifName, netns);
             for (var ip : current.ips) {
+                if (container >= 0 && (ip.iface == null || ip.iface != container)) {
+                    continue;
+                }
                 if (ip.address != null) {
                     addresses.add(ip.address);
                 }
@@ -107,6 +116,34 @@ public final class CniContainerNetwork implements ContainerNetwork {
                 dns == null ? null : dns.domain);
     }
 
+    /** Index of the container's interface in the result, or -1 when the result names none. */
+    private static int sandboxInterface(CurrentResult result, String ifName, String netns) {
+        if (result.interfaces == null) {
+            return -1;
+        }
+        int inSandbox = -1;
+        for (int i = 0; i < result.interfaces.size(); i++) {
+            var candidate = result.interfaces.get(i);
+            if (candidate == null || candidate.sandbox == null || candidate.sandbox.isEmpty()) {
+                continue;
+            }
+            boolean usedByAnAddress = false;
+            for (var ip : result.ips) {
+                usedByAnAddress |= ip.iface != null && ip.iface == i;
+            }
+            if (!usedByAnAddress) {
+                continue;
+            }
+            if (ifName.equals(candidate.name) && (netns.isEmpty() || netns.equals(candidate.sandbox))) {
+                return i;
+            }
+            if (inSandbox < 0) {
+                inSandbox = i;
+            }
+        }
+        return inSandbox;
+    }
+
     @Override
     public void detach(String containerId, String network, int pid) {
         // An exited task has taken its namespace with it. The CNI spec allows DEL with no
@@ -117,7 +154,21 @@ public final class CniContainerNetwork implements ContainerNetwork {
             log.debug("detaching {} from {} with no namespace: the task is already gone",
                     containerId, network);
         }
-        cni.delNetworkList(configuration(network), runtimeConf(containerId, netns));
+        RuntimeConf rt = runtimeConf(containerId, netns);
+        // DEL must undo what ADD did, so it runs with the configuration ADD ran with: an edited
+        // conflist (another IPAM dataDir, say) would otherwise release nothing and report success.
+        var cached = cni.getNetworkListCachedConfig(network, rt);
+        if (cached == null) {
+            // Nothing was cached: ADD never completed. DEL is idempotent and clears a partial one.
+            cni.delNetworkList(configuration(network), rt);
+            return;
+        }
+        if (cached.networkConfig() == null) {
+            throw new IllegalStateException("cannot release " + containerId + " from network \"" + network
+                    + "\": the configuration it was attached with was not recorded, and the current one"
+                    + " may not release what it allocated");
+        }
+        cni.delNetworkList(ConfigLoader.networkConfFromBytes(cached.networkConfig()), rt);
     }
 
     /**
@@ -162,8 +213,15 @@ public final class CniContainerNetwork implements ContainerNetwork {
         private Path cacheDir = Path.of("/var/lib/cni");
         private String interfaceName = DEFAULT_INTERFACE;
         private Duration pluginTimeout = Duration.ofSeconds(30);
+        private io.libcni.invoke.Exec exec;
 
         private Builder() {
+        }
+
+        /** Runs plugins through {@code exec} instead of as processes; for tests. */
+        Builder exec(io.libcni.invoke.Exec exec) {
+            this.exec = exec;
+            return this;
         }
 
         /**

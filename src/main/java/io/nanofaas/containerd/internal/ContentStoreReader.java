@@ -13,6 +13,39 @@ public final class ContentStoreReader {
         this.stub = containerd.services.content.v1.ContentGrpc.newBlockingStub(channel);
     }
 
+    /**
+     * Streams a blob, for layers too large to hold in memory. The stream fails if the store ends
+     * it before the size it reported.
+     */
+    @SuppressWarnings("JdkObsolete") // SequenceInputStream takes an Enumeration; there is no Iterator overload.
+    public java.io.InputStream open(String digest) {
+        long size = stub.info(containerd.services.content.v1.InfoRequest.newBuilder()
+                        .setDigest(digest).build())
+                .getInfo().getSize();
+        var chunks = stub.read(containerd.services.content.v1.ReadContentRequest.newBuilder()
+                .setDigest(digest).setOffset(0).setSize(size).build());
+        return new java.io.SequenceInputStream(new java.util.Enumeration<java.io.InputStream>() {
+            long delivered;
+
+            @Override
+            public boolean hasMoreElements() {
+                if (chunks.hasNext()) return true;
+                if (delivered != size) {
+                    throw new IllegalStateException("content store ended " + digest + " at " + delivered
+                            + " of " + size + " bytes");
+                }
+                return false;
+            }
+
+            @Override
+            public java.io.InputStream nextElement() {
+                var data = chunks.next().getData();
+                delivered += data.size();
+                return data.newInput();
+            }
+        });
+    }
+
     public byte[] read(String digest) {
         long size = stub.info(containerd.services.content.v1.InfoRequest.newBuilder()
                         .setDigest(digest).build())

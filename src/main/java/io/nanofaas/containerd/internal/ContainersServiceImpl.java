@@ -130,10 +130,15 @@ public final class ContainersServiceImpl implements Containers {
         // The snapshot is prepared before the container that will own it exists. A lease owns it
         // in between, so a process killed in that window leaves something containerd will collect
         // when the lease expires rather than a snapshot nobody can account for.
+        // A named user is resolved before anything is created: one the image cannot resolve fails
+        // here instead of running as uid 0, which is what the spec's numeric fields default to.
+        String user = spec.user() != null ? spec.user() : image.config().user();
+        ImageUsers.User credentials = user == null || user.isBlank() || ImageUsers.isNumeric(user)
+                ? null : rootfsResolver.user(image, user);
         LeaseManager.Lease lease = leases.create("containerd-java-create-" + spec.id());
         try {
             prepareSnapshotOrThrow(spec.id(), image.chainId(), lease);
-            return createContainer(spec, image.config(), lease);
+            return createContainer(spec, image.config(), credentials, lease);
         } finally {
             // Released as soon as the container references the snapshot itself; on the failure
             // path the snapshot is already gone and the lease has nothing left to hold.
@@ -142,7 +147,7 @@ public final class ContainersServiceImpl implements Containers {
     }
 
     private Container createContainer(ContainerSpec spec, ImageConfig imageConfig,
-                                      LeaseManager.Lease lease) {
+                                      ImageUsers.User credentials, LeaseManager.Lease lease) {
         boolean metadataCreated = false;
         try {
             var container = containerd.services.containers.v1.Container.newBuilder()
@@ -150,7 +155,7 @@ public final class ContainersServiceImpl implements Containers {
                     .setImage(spec.image())
                     .setSnapshotter(snapshotter)
                     .setSnapshotKey(spec.id())
-                    .setSpec(OciSpecBuilder.buildContainerSpec(spec, imageConfig, networkMounts(spec)))
+                    .setSpec(OciSpecBuilder.buildContainerSpec(spec, imageConfig, networkMounts(spec), credentials))
                     .setRuntime(containerd.services.containers.v1.Container.Runtime.newBuilder()
                             .setName(runtimeName))
                     // User labels first: the GC ref must win, because losing it would let
@@ -514,9 +519,13 @@ public final class ContainersServiceImpl implements Containers {
         if (attachTo == null) return;
         if (network == null) throw new ContainerdException("no ContainerNetwork configured for " + id);
         entry.networkPending = true;
+        // The container id alone is not unique to this attachment: another daemon namespace may use
+        // it on the same network and IPAM store, and then ADD collides and DEL frees the other's
+        // address. A random suffix, journaled before ADD, makes the identity this attachment's own.
+        if (entry.networkIdentity == null) entry.networkIdentity = id + "-" + attachmentSuffix();
         entry.save(stateDirectory); // Before ADD: partial ADD must be recoverable too.
         try {
-            entry.attachment = network.attach(id, attachTo, pid);
+            entry.attachment = network.attach(entry.networkIdentity, attachTo, pid);
             entry.save(stateDirectory);
             writeResolvConf(id, entry.attachment);
         } catch (RuntimeException e) {
@@ -528,6 +537,14 @@ public final class ContainersServiceImpl implements Containers {
         }
     }
 
+    private static String attachmentSuffix() {
+        byte[] random = new byte[8];
+        ATTACHMENT_IDS.nextBytes(random);
+        return java.util.HexFormat.of().formatHex(random);
+    }
+
+    private static final java.security.SecureRandom ATTACHMENT_IDS = new java.security.SecureRandom();
+
     /** DEL is idempotent; keep its identity until both DEL and the journal write succeed. */
     private void detachNetwork(String id, int pid) {
         var entry = journal(id);
@@ -535,8 +552,10 @@ public final class ContainersServiceImpl implements Containers {
         String detachFrom = entry.container.getLabelsMap().get(NETWORK_LABEL);
         try {
             if (network == null) throw new ContainerdException("no ContainerNetwork configured for " + id);
-            network.detach(id, detachFrom, pid);
+            // A journal from before identities were recorded attached with the bare container id.
+            network.detach(entry.networkIdentity != null ? entry.networkIdentity : id, detachFrom, pid);
             entry.networkPending = false;
+            entry.networkIdentity = null;
             entry.attachment = null;
             entry.save(stateDirectory);
         } catch (RuntimeException e) {
