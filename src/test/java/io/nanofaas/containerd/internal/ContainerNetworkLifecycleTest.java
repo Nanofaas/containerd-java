@@ -45,8 +45,11 @@ class ContainerNetworkLifecycleTest {
 
         volatile NetworkAttachment attachment = NetworkAttachment.EMPTY;
 
+        final List<String> identities = new java.util.concurrent.CopyOnWriteArrayList<>();
+
         @Override
         public NetworkAttachment attach(String containerId, String network, int pid) {
+            identities.add("attach:" + containerId);
             events.add("attach:" + network + ":" + pid);
             if (failAttach) {
                 throw new IllegalStateException("no address left in the pool");
@@ -56,6 +59,7 @@ class ContainerNetworkLifecycleTest {
 
         @Override
         public void detach(String containerId, String network, int pid) {
+            identities.add("detach:" + containerId);
             events.add("detach:" + network + ":" + pid);
             if (failDetach) {
                 throw new IllegalStateException("plugin exploded");
@@ -346,6 +350,34 @@ class ContainerNetworkLifecycleTest {
             assertThat(fake.events)
                     .as("the namespace to attach to does not exist until the task does")
                     .containsExactly("task-create", "task-start", "attach:mynet:" + PID);
+        }
+    }
+
+    /** Nanofaas/nanofaas#342: equal container ids in two daemon namespaces must not share a CNI identity. */
+    @Test
+    void eachAttachmentHasADurableIdentityOfItsOwn(@org.junit.jupiter.api.io.TempDir java.nio.file.Path otherState)
+            throws Exception {
+        try (var fake = new FakeContainerd()) {
+            var first = new RecordingNetwork(fake.events);
+            service(fake, first).create(networked());
+            service(fake, first).start("net-1");
+            // Another process, reading the same state, detaches what this one attached.
+            service(fake, first).stop("net-1");
+
+            assertThat(first.identities).hasSize(2);
+            String attached = first.identities.get(0).substring("attach:".length());
+            assertThat(first.identities.get(1)).isEqualTo("detach:" + attached);
+            assertThat(attached).startsWith("net-1").isNotEqualTo("net-1")
+                    .matches("[A-Za-z0-9][A-Za-z0-9_.-]*");
+        }
+        try (var one = new FakeContainerd(); var two = new FakeContainerd()) {
+            var a = new RecordingNetwork(one.events);
+            var b = new RecordingNetwork(two.events);
+            service(one, a).create(networked());
+            service(one, a).start("net-1");
+            service(two, b, otherState).create(networked());
+            service(two, b, otherState).start("net-1");
+            assertThat(a.identities.getFirst()).isNotEqualTo(b.identities.getFirst());
         }
     }
 

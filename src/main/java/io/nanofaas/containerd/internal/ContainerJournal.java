@@ -22,6 +22,8 @@ final class ContainerJournal {
     boolean pending;
     boolean removeSnapshot;
     boolean networkPending;
+    /** The CNI identity of the attachment, durable from before ADD until DEL; null in older journals. */
+    String networkIdentity;
     NetworkAttachment attachment;
 
     ContainerJournal(containerd.services.containers.v1.Container container) {
@@ -46,6 +48,7 @@ final class ContainerJournal {
             entry.pending = Boolean.parseBoolean(values.getProperty("pending"));
             entry.removeSnapshot = Boolean.parseBoolean(values.getProperty("removeSnapshot"));
             entry.networkPending = Boolean.parseBoolean(values.getProperty("networkPending"));
+            entry.networkIdentity = values.getProperty("networkIdentity");
             if (Boolean.parseBoolean(values.getProperty("attached"))) {
                 entry.attachment = new NetworkAttachment(list(values, "addresses"), list(values, "gateways"),
                         list(values, "nameservers"), list(values, "searchDomains"), values.getProperty("domain"));
@@ -65,6 +68,7 @@ final class ContainerJournal {
         values.setProperty("pending", Boolean.toString(pending));
         values.setProperty("removeSnapshot", Boolean.toString(removeSnapshot));
         values.setProperty("networkPending", Boolean.toString(networkPending));
+        if (networkIdentity != null) values.setProperty("networkIdentity", networkIdentity);
         values.setProperty("attached", Boolean.toString(attachment != null));
         if (attachment != null) {
             putList(values, "addresses", attachment.addresses());

@@ -514,9 +514,13 @@ public final class ContainersServiceImpl implements Containers {
         if (attachTo == null) return;
         if (network == null) throw new ContainerdException("no ContainerNetwork configured for " + id);
         entry.networkPending = true;
+        // The container id alone is not unique to this attachment: another daemon namespace may use
+        // it on the same network and IPAM store, and then ADD collides and DEL frees the other's
+        // address. A random suffix, journaled before ADD, makes the identity this attachment's own.
+        if (entry.networkIdentity == null) entry.networkIdentity = id + "-" + attachmentSuffix();
         entry.save(stateDirectory); // Before ADD: partial ADD must be recoverable too.
         try {
-            entry.attachment = network.attach(id, attachTo, pid);
+            entry.attachment = network.attach(entry.networkIdentity, attachTo, pid);
             entry.save(stateDirectory);
             writeResolvConf(id, entry.attachment);
         } catch (RuntimeException e) {
@@ -528,6 +532,14 @@ public final class ContainersServiceImpl implements Containers {
         }
     }
 
+    private static String attachmentSuffix() {
+        byte[] random = new byte[8];
+        ATTACHMENT_IDS.nextBytes(random);
+        return java.util.HexFormat.of().formatHex(random);
+    }
+
+    private static final java.security.SecureRandom ATTACHMENT_IDS = new java.security.SecureRandom();
+
     /** DEL is idempotent; keep its identity until both DEL and the journal write succeed. */
     private void detachNetwork(String id, int pid) {
         var entry = journal(id);
@@ -535,8 +547,10 @@ public final class ContainersServiceImpl implements Containers {
         String detachFrom = entry.container.getLabelsMap().get(NETWORK_LABEL);
         try {
             if (network == null) throw new ContainerdException("no ContainerNetwork configured for " + id);
-            network.detach(id, detachFrom, pid);
+            // A journal from before identities were recorded attached with the bare container id.
+            network.detach(entry.networkIdentity != null ? entry.networkIdentity : id, detachFrom, pid);
             entry.networkPending = false;
+            entry.networkIdentity = null;
             entry.attachment = null;
             entry.save(stateDirectory);
         } catch (RuntimeException e) {
