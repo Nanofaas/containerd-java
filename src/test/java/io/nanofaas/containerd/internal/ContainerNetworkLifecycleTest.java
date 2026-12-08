@@ -353,6 +353,17 @@ class ContainerNetworkLifecycleTest {
         }
     }
 
+    /** Nanofaas/nanofaas#337: a name the image cannot resolve fails the create rather than running as uid 0. */
+    @Test
+    void aNamedUserTheImageCannotResolveFailsTheCreate() throws Exception {
+        try (var fake = new FakeContainerd()) {
+            var spec = ContainerSpec.builder().id("named-1").image("scratch:latest").user("app").build();
+
+            assertThatThrownBy(() -> service(fake, null).create(spec)).hasMessageContaining("app");
+            assertThat(fake.stored).as("no container was created with uid 0").isNull();
+        }
+    }
+
     /** Nanofaas/nanofaas#342: equal container ids in two daemon namespaces must not share a CNI identity. */
     @Test
     void eachAttachmentHasADurableIdentityOfItsOwn(@org.junit.jupiter.api.io.TempDir java.nio.file.Path otherState)

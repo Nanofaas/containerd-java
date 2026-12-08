@@ -130,10 +130,15 @@ public final class ContainersServiceImpl implements Containers {
         // The snapshot is prepared before the container that will own it exists. A lease owns it
         // in between, so a process killed in that window leaves something containerd will collect
         // when the lease expires rather than a snapshot nobody can account for.
+        // A named user is resolved before anything is created: one the image cannot resolve fails
+        // here instead of running as uid 0, which is what the spec's numeric fields default to.
+        String user = spec.user() != null ? spec.user() : image.config().user();
+        ImageUsers.User credentials = user == null || user.isBlank() || ImageUsers.isNumeric(user)
+                ? null : rootfsResolver.user(image, user);
         LeaseManager.Lease lease = leases.create("containerd-java-create-" + spec.id());
         try {
             prepareSnapshotOrThrow(spec.id(), image.chainId(), lease);
-            return createContainer(spec, image.config(), lease);
+            return createContainer(spec, image.config(), credentials, lease);
         } finally {
             // Released as soon as the container references the snapshot itself; on the failure
             // path the snapshot is already gone and the lease has nothing left to hold.
@@ -142,7 +147,7 @@ public final class ContainersServiceImpl implements Containers {
     }
 
     private Container createContainer(ContainerSpec spec, ImageConfig imageConfig,
-                                      LeaseManager.Lease lease) {
+                                      ImageUsers.User credentials, LeaseManager.Lease lease) {
         boolean metadataCreated = false;
         try {
             var container = containerd.services.containers.v1.Container.newBuilder()
@@ -150,7 +155,7 @@ public final class ContainersServiceImpl implements Containers {
                     .setImage(spec.image())
                     .setSnapshotter(snapshotter)
                     .setSnapshotKey(spec.id())
-                    .setSpec(OciSpecBuilder.buildContainerSpec(spec, imageConfig, networkMounts(spec)))
+                    .setSpec(OciSpecBuilder.buildContainerSpec(spec, imageConfig, networkMounts(spec), credentials))
                     .setRuntime(containerd.services.containers.v1.Container.Runtime.newBuilder()
                             .setName(runtimeName))
                     // User labels first: the GC ref must win, because losing it would let

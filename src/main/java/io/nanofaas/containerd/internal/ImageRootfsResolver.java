@@ -36,7 +36,23 @@ public final class ImageRootfsResolver {
      * @param chainId ChainID of the top layer, empty for a scratch image
      * @param config the image's entrypoint, cmd, env, user and working directory
      */
-    record ResolvedImage(String chainId, ImageConfig config) {
+    record ResolvedImage(String chainId, ImageConfig config, List<String> layerDigests) {
+        ResolvedImage(String chainId, ImageConfig config) {
+            this(chainId, config, List.of());
+        }
+    }
+
+    /**
+     * Numeric credentials for {@code user[:group]}, reading the image's account files from its
+     * layers when a part is a name (Nanofaas/nanofaas#337).
+     */
+    ImageUsers.User user(ResolvedImage image, String user) {
+        List<java.util.function.Supplier<java.io.InputStream>> layers = new ArrayList<>();
+        for (String digest : image.layerDigests().reversed()) {
+            layers.add(() -> content.open(digest));
+        }
+        var accounts = ImageUsers.accounts(layers);
+        return ImageUsers.resolve(user, accounts.passwd(), accounts.group());
     }
 
     /**
@@ -73,7 +89,12 @@ public final class ImageRootfsResolver {
         for (var v : diffIds) {
             ids.add(v.getStringValue());
         }
-        return new ResolvedImage(ChainIds.chainId(ids), imageConfig(config));
+        List<String> layers = new ArrayList<>();
+        var manifestLayers = top.getFieldsOrDefault("layers", com.google.protobuf.Value.getDefaultInstance());
+        for (var layer : manifestLayers.getListValue().getValuesList()) {
+            layers.add(layer.getStructValue().getFieldsOrThrow(DIGEST).getStringValue());
+        }
+        return new ResolvedImage(ChainIds.chainId(ids), imageConfig(config), List.copyOf(layers));
     }
 
     /**

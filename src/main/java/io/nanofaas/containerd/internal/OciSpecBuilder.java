@@ -85,9 +85,27 @@ public final class OciSpecBuilder {
      */
     static Any buildContainerSpec(ContainerSpec spec, ImageConfig image,
                                   List<ContainerSpec.MountSpec> extraMounts) {
+        return buildContainerSpec(spec, image, extraMounts, null);
+    }
+
+    /**
+     * As {@link #buildContainerSpec(ContainerSpec, ImageConfig, List)}, with {@code user} the
+     * numeric credentials a named user resolved to; {@code null} parses the user as numbers.
+     */
+    static Any buildContainerSpec(ContainerSpec spec, ImageConfig image,
+                                  List<ContainerSpec.MountSpec> extraMounts, ImageUsers.User user) {
+        Struct.Builder process = buildProcess(spec, image);
+        if (user != null) {
+            List<Value> additional = new ArrayList<>();
+            for (long gid : user.additionalGids()) additional.add(numberValue(gid));
+            Struct.Builder credentials = Struct.newBuilder()
+                    .putFields("uid", numberValue(user.uid())).putFields("gid", numberValue(user.gid()));
+            if (!additional.isEmpty()) credentials.putFields("additionalGids", listValue(additional));
+            process.putFields("user", structValue(credentials.build()));
+        }
         Struct.Builder root = Struct.newBuilder()
                 .putFields("ociVersion", stringValue(SPEC_VERSION))
-                .putFields("process", structValue(buildProcess(spec, image).build()))
+                .putFields("process", structValue(process.build()))
                 .putFields("root", structValue(Struct.newBuilder()
                         .putFields("path", stringValue("rootfs"))
                         .putFields("readonly", boolValue(spec.readonlyRootfs()))
@@ -199,11 +217,8 @@ public final class OciSpecBuilder {
             b.putFields("uid", numberValue(Long.parseLong(parts[0].trim())));
             b.putFields("gid", numberValue(parts.length > 1 ? Long.parseLong(parts[1].trim()) : 0));
         } catch (NumberFormatException e) {
-            // A name cannot be honoured: the OCI runtime spec's process.user carries uid/gid only,
-            // with no field for a name, so there is nothing to hand the runtime. Resolving it
-            // would mean reading /etc/passwd out of a root filesystem that is not mounted yet.
-            // Warn rather than throw: this value often comes from the image, not the caller, and
-            // refusing would make such images unusable. Pass "uid[:gid]" to select a user.
+            // Container creation resolves names from the image's account files first (ImageUsers),
+            // so a name reaches this point only from a caller building a spec without them.
             log.warn("user \"{}\" is a name, which cannot be mapped to a uid; running as uid 0."
                     + " Pass \"uid[:gid]\" on the ContainerSpec to run as that user", user);
             return Struct.newBuilder().putFields("uid", numberValue(0)).putFields("gid", numberValue(0)).build();
