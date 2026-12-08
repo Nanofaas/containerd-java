@@ -66,7 +66,7 @@ final class ImageUsers {
         }
         List<Long> additional = new ArrayList<>();
         if (name != null && group != null) {
-            for (String line : group.split("\n")) {
+            for (String line : group.lines().toList()) {
                 String[] g = line.split(":", -1);
                 if (g.length >= 4 && List.of(g[3].split(",")).contains(name)) {
                     long id = Long.parseLong(g[2]);
@@ -81,7 +81,7 @@ final class ImageUsers {
         if (file == null) {
             throw new IllegalStateException("image declares " + kind + " \"" + name + "\" but has no " + path);
         }
-        for (String line : file.split("\n")) {
+        for (String line : file.lines().toList()) {
             String[] fields = line.split(":", -1);
             if (fields.length >= 4 && fields[column].equals(name) && fields[2].matches("\\d+")
                     && (!"/etc/passwd".equals(path) || fields[3].matches("\\d+"))) {

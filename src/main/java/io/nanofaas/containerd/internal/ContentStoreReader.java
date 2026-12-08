@@ -23,7 +23,8 @@ public final class ContentStoreReader {
                 .getInfo().getSize();
         var chunks = stub.read(containerd.services.content.v1.ReadContentRequest.newBuilder()
                 .setDigest(digest).setOffset(0).setSize(size).build());
-        return new java.io.SequenceInputStream(new java.util.Enumeration<java.io.InputStream>() {
+        // SequenceInputStream takes an Enumeration; there is no Iterator overload.
+        return new java.io.SequenceInputStream(new java.util.Enumeration<java.io.InputStream>() { // NOPMD
             long delivered;
 
             @Override
