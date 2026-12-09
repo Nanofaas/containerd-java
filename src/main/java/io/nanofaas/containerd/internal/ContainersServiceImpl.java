@@ -39,6 +39,12 @@ public final class ContainersServiceImpl implements Containers {
     static final String NETWORK_LABEL = "io.nanofaas.containerd/cni.network";
 
     /**
+     * How the container's last task exited, once logs() has deleted that task to get its whole
+     * output. Read only while the container has no task, so a new task supersedes it.
+     */
+    static final String EXIT_LABEL = "io.nanofaas.containerd/exit";
+
+    /**
      * The host file bind-mounted over the container's /etc/resolv.conf. It has to be declared at
      * create time, but its contents are only known after the network is attached, which happens
      * once the task is running — so an empty file is mounted and filled in later. That is the same
@@ -300,6 +306,11 @@ public final class ContainersServiceImpl implements Containers {
             if (state == ContainerState.STOPPED) {
                 exitStatus = new ExitStatus(task.get().exitCode(), task.get().exitedAt());
             }
+        } else {
+            exitStatus = recordedExit(container);
+            if (exitStatus != null) {
+                state = ContainerState.STOPPED;
+            }
         }
         return new ContainerStatus(container.getId(), container.getImage(), state, pid,
                 exitStatus, container.getSnapshotKey(), ProtoMapper.map(container).createdAt());
@@ -313,7 +324,52 @@ public final class ContainersServiceImpl implements Containers {
                     + " so containerd discarded its output. Set ContainerSpec.logDirectory(...) before"
                     + " creating it: a task's destination cannot be chosen after it has started");
         }
+        drainExitedTask(id);
         return readLog(Path.of(path));
+    }
+
+    /**
+     * The runc shim reports a task's exit before it has finished copying the task's output into the
+     * log file, and waits for that copy only when the task is deleted: until then the last lines,
+     * often the reason the process died, may still be missing. So an exited task is deleted here,
+     * after its exit status is kept on the container for inspect() and wait().
+     */
+    private void drainExitedTask(String id) {
+        TaskInfo task = tasks.find(id).orElse(null);
+        if (task == null || task.state() != ContainerState.STOPPED) {
+            return;
+        }
+        recordExit(id, new ExitStatus(task.exitCode(), task.exitedAt()));
+        try {
+            tasks.delete(id);
+        } catch (TaskNotFoundException deletedMeanwhile) {
+            // A restart or a removal deleted it, which drained the same copy.
+        }
+    }
+
+    private void recordExit(String id, ExitStatus exit) {
+        String value = exit.code() + (exit.exitedAt() == null ? "" : " " + exit.exitedAt());
+        try {
+            stub.update(containerd.services.containers.v1.UpdateContainerRequest.newBuilder()
+                    .setContainer(containerd.services.containers.v1.Container.newBuilder()
+                            .setId(id).putLabels(EXIT_LABEL, value))
+                    .setUpdateMask(com.google.protobuf.FieldMask.newBuilder().addPaths("labels." + EXIT_LABEL))
+                    .build());
+        } catch (StatusRuntimeException e) {
+            throw StatusExceptionMapper.map(e, StatusExceptionMapper.ResourceKind.CONTAINER);
+        }
+    }
+
+    /** The exit {@link #recordExit} kept, or null if the container has none. */
+    private static ExitStatus recordedExit(containerd.services.containers.v1.Container container) {
+        String value = container.getLabelsMap().get(EXIT_LABEL);
+        if (value == null) {
+            return null;
+        }
+        int space = value.indexOf(' ');
+        return space < 0
+                ? new ExitStatus(Integer.parseInt(value), null)
+                : new ExitStatus(Integer.parseInt(value.substring(0, space)), java.time.Instant.parse(value.substring(space + 1)));
     }
 
     /** Removes the per-container files this library created, such as the mounted resolv.conf. */
@@ -664,7 +720,16 @@ public final class ContainersServiceImpl implements Containers {
 
     @Override
     public ExitStatus wait(String id) {
-        return tasks.wait(id, null);
+        try {
+            return tasks.wait(id, null);
+        } catch (TaskNotFoundException noTask) {
+            // logs() may have deleted the exited task; how it exited is then kept on the container.
+            ExitStatus recorded = recordedExit(containerOf(id));
+            if (recorded == null) {
+                throw noTask;
+            }
+            return recorded;
+        }
     }
 
     @Override

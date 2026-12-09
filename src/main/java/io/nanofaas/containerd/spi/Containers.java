@@ -51,6 +51,11 @@ public interface Containers {
      * and ignores any second destination, so what comes back is one combined stream — the same
      * thing {@code docker logs} shows by default.
      *
+     * <p>Once the task has exited this returns all of its output, including the last lines the
+     * shim was still copying when the exit was reported: it deletes the exited task, which is when
+     * containerd finishes that copy. How the task exited stays readable through {@link #inspect}
+     * and {@link #wait}, and the container can be started again.
+     *
      * <p>Only works for containers created with
      * {@link io.nanofaas.containerd.ContainerSpec.Builder#logDirectory}: containerd discards a
      * task's output unless it is told where to send it, and that cannot be decided after the task

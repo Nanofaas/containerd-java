@@ -67,6 +67,14 @@ class ContainerLogsIT extends ContainerdConnectionIT {
             assertThat(client.containers().logs(id))
                     .as("the reason it died must be readable through the API, not only under ctr")
                     .contains("bootstrap check failed");
+            // Reading the whole output deletes the exited task; how it exited must survive that,
+            // and the container must still start again.
+            assertThat(client.containers().inspect(id).state()).isEqualTo(ContainerState.STOPPED);
+            assertThat(client.containers().inspect(id).exitStatus().code()).isEqualTo(78);
+            assertThat(client.containers().wait(id).code()).isEqualTo(78);
+            client.containers().start(id);
+            assertThat(client.containers().wait(id).code()).isEqualTo(78);
+            assertThat(client.containers().logs(id).split("bootstrap check failed", -1)).hasSize(3);
         } finally {
             client.containers().remove(id, RemoveOptions.builder().removeSnapshot(true).force(true).build());
         }
