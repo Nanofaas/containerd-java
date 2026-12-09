@@ -319,7 +319,12 @@ fun integrationTestTask(name: String, description: String, configure: Test.() ->
         useJUnitPlatform()
         System.getProperties().stringPropertyNames().filter { it.startsWith("io.nanofaas.containerd.") }
             .forEach { systemProperty(it, System.getProperty(it)) }
-        testLogging { events("failed", "skipped") }
+        testLogging {
+            events("failed", "skipped")
+            // The message of every cause, in the console: a gRPC status said only "StatusRuntimeException"
+            // and the report holding the rest was not kept, so a failure could not be diagnosed.
+            exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        }
         configure()
     }
 
