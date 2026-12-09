@@ -23,7 +23,7 @@ plugins {
 }
 
 group = "io.github.nanofaas"
-version = "0.26.0"
+version = "0.26.1"
 
 val containerdApiVersion = "v2.2.1" // pinned containerd API; bump together with vendored protos
 val grpcVersion = "1.73.0"
