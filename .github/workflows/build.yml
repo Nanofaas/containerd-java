@@ -94,7 +94,8 @@ jobs:
 
           sudo mkdir -p /etc/containerd
           /usr/local/bin/containerd config default | sudo tee /etc/containerd/config.toml > /dev/null
-          sudo /usr/local/bin/containerd --log-level warn &
+          # To a file, uploaded on failure: in the background its output outlived this step's log.
+          sudo /usr/local/bin/containerd --log-level warn > "$RUNNER_TEMP/containerd.log" 2>&1 &
 
           for _ in $(seq 1 30); do
             [ -S /run/containerd/containerd.sock ] && break
@@ -231,7 +232,14 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: integration-test-report
-          path: containerd-java/build/reports/tests/integrationTest
+          # Both tasks' reports and raw results (which carry the full exception messages), and
+          # the daemon's own log: a CNI failure left nothing behind but its line number.
+          path: |
+            containerd-java/build/reports/tests/integrationTest
+            containerd-java/build/reports/tests/cniIntegrationTest
+            containerd-java/build/test-results/integrationTest
+            containerd-java/build/test-results/cniIntegrationTest
+            ${{ runner.temp }}/containerd.log
           retention-days: 7
 
   publish:
