@@ -4,6 +4,16 @@ All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the major version is 0, minor
 versions may carry breaking changes.
 
+## [Unreleased]
+
+### Fixed
+
+- `logs()` of a container whose task has exited returns all of its output. The runc shim reports
+  the exit before it has finished copying the output into the log file, and completes that copy
+  only when the task is deleted, so the last lines (often why the process died) could be missing.
+  `logs()` now deletes the exited task first; its exit status is kept on the container, where
+  `inspect()` and `wait()` still report it, and the container can be started again.
+
 ## [0.26.0]
 
 ### Fixed
