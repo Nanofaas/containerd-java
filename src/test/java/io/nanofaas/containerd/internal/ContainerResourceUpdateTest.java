@@ -3,6 +3,7 @@ package io.nanofaas.containerd.internal;
 import com.google.protobuf.Any;
 import com.google.protobuf.Empty;
 import com.google.protobuf.Struct;
+import com.google.protobuf.UnknownFieldSet;
 import io.grpc.ManagedChannel;
 import io.grpc.Status;
 import io.grpc.inprocess.InProcessChannelBuilder;
@@ -11,6 +12,8 @@ import io.grpc.stub.StreamObserver;
 import io.nanofaas.containerd.ContainerNotFoundException;
 import io.nanofaas.containerd.ContainerSpec;
 import io.nanofaas.containerd.ContainerdException;
+import io.nanofaas.containerd.MemoryUsage;
+import io.nanofaas.containerd.ResourceUpdate;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,8 +24,8 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** updateCpu changes the running task and the stored spec the next task is created from. */
-class ContainerCpuUpdateTest {
+/** An update changes the running task and the stored spec the next task is created from. */
+class ContainerResourceUpdateTest {
 
     private final List<containerd.services.tasks.v1.UpdateTaskRequest> taskUpdates = new ArrayList<>();
     private final List<containerd.services.containers.v1.UpdateContainerRequest> containerUpdates = new ArrayList<>();
@@ -31,6 +34,7 @@ class ContainerCpuUpdateTest {
             .cpuPeriodMicros(100_000).memoryLimitBytes(134_217_728).build(), ImageConfig.EMPTY, List.of());
     private containerd.v1.types.Status task = containerd.v1.types.Status.RUNNING;
     private Status taskUpdateFailure;
+    private final List<containerd.types.Metric> metrics = new ArrayList<>();
     private io.grpc.Server server;
     private ManagedChannel channel;
     private ContainersServiceImpl containers;
@@ -85,6 +89,14 @@ class ContainerCpuUpdateTest {
                         }
                         taskUpdates.add(request);
                         o.onNext(Empty.getDefaultInstance());
+                        o.onCompleted();
+                    }
+
+                    @Override
+                    public void metrics(containerd.services.tasks.v1.MetricsRequest request,
+                                        StreamObserver<containerd.services.tasks.v1.MetricsResponse> o) {
+                        o.onNext(containerd.services.tasks.v1.MetricsResponse.newBuilder()
+                                .addAllMetrics(metrics).build());
                         o.onCompleted();
                     }
                 })
@@ -172,6 +184,77 @@ class ContainerCpuUpdateTest {
         assertThatThrownBy(() -> containers.updateCpu("c1", 0, -1, 0)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> containers.updateCpu("c1", 0, 0, 0)).isInstanceOf(IllegalArgumentException.class);
         assertThat(taskUpdates).isEmpty();
+    }
+
+    @Test
+    void cpuAndMemoryChangeTogether() {
+        Struct before = spec();
+
+        containers.updateResources("c1", new ResourceUpdate(0, 150_000, 0, 536_870_912, 268_435_456));
+
+        assertThat(taskUpdates).hasSize(1);
+        assertThat(taskUpdates.getFirst().getResources().getValue().toStringUtf8())
+                .isEqualTo("{\"cpu\":{\"cpus\":\"0-1\",\"shares\":256,\"quota\":150000,\"period\":100000},"
+                        + "\"memory\":{\"limit\":536870912,\"reservation\":268435456}}");
+        assertThat(JsonSupport.print(spec())).isEqualTo(JsonSupport.print(before)
+                .replace("\"quota\":50000", "\"quota\":150000")
+                .replace("\"memory\":{\"limit\":134217728}", "\"memory\":{\"limit\":536870912,\"reservation\":268435456}"));
+    }
+
+    @Test
+    void aMemoryChangeDoesNotMentionTheCpu() {
+        containers.updateResources("c1", new ResourceUpdate(0, 0, 0, 67_108_864, 0));
+
+        assertThat(taskUpdates.getFirst().getResources().getValue().toStringUtf8())
+                .isEqualTo("{\"memory\":{\"limit\":67108864}}");
+        assertThat(JsonSupport.print(spec())).contains("\"quota\":50000", "\"limit\":67108864");
+    }
+
+    @Test
+    void anUpdateNeedsAPositiveValueAndNoNegativeOne() {
+        assertThatThrownBy(() -> new ResourceUpdate(0, 0, 0, 0, 0)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ResourceUpdate(1, 0, 0, -1, 0)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void memoryUsageIsWhatTheContainersCgroupHolds() {
+        metrics.add(metric("other", "io.containerd.cgroups.v2.Metrics", 7, 8));
+        metrics.add(metric("c1", "io.containerd.cgroups.v2.Metrics", 115_343_360, 268_435_456));
+
+        assertThat(containers.memoryUsage("c1")).isEqualTo(new MemoryUsage(115_343_360, 268_435_456));
+    }
+
+    @Test
+    void aContainerWithoutAMemoryLimitHasTheHighestOne() {
+        // containerd reports "max" as the highest unsigned value.
+        metrics.add(metric("c1", "io.containerd.cgroups.v2.Metrics", 115_343_360, -1));
+
+        assertThat(containers.memoryUsage("c1")).isEqualTo(new MemoryUsage(115_343_360, Long.MAX_VALUE));
+    }
+
+    /** A caller compares the use with a limit: an unknown one must not read as none. */
+    @Test
+    void anUnknownMemoryUseIsAnError() {
+        assertThatThrownBy(() -> containers.memoryUsage("c1")).isInstanceOf(ContainerdException.class);
+
+        metrics.add(metric("c1", "io.containerd.cgroups.v1.Metrics", 115_343_360, 268_435_456));
+        assertThatThrownBy(() -> containers.memoryUsage("c1")).isInstanceOf(ContainerdException.class);
+
+        metrics.set(0, metric("c1", "io.containerd.cgroups.v2.Metrics", null, 268_435_456));
+        assertThatThrownBy(() -> containers.memoryUsage("c1")).isInstanceOf(ContainerdException.class);
+    }
+
+    /** Metrics{memory = 4: MemoryStat{usage = 32, usage_limit = 33}} of containerd/cgroups, beside a field to skip. */
+    private static containerd.types.Metric metric(String id, String type, Integer usage, long limit) {
+        var data = UnknownFieldSet.newBuilder().addField(2, UnknownFieldSet.Field.newBuilder().addVarint(1).build());
+        if (usage != null) {
+            data.addField(4, UnknownFieldSet.Field.newBuilder().addLengthDelimited(UnknownFieldSet.newBuilder()
+                    .addField(32, UnknownFieldSet.Field.newBuilder().addVarint(usage).build())
+                    .addField(33, UnknownFieldSet.Field.newBuilder().addVarint(limit).build())
+                    .build().toByteString()).build());
+        }
+        return containerd.types.Metric.newBuilder().setId(id)
+                .setData(Any.newBuilder().setTypeUrl(type).setValue(data.build().toByteString())).build();
     }
 
     private Struct spec() {

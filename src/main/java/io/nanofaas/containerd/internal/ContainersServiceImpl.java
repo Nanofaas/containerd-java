@@ -725,14 +725,20 @@ public final class ContainersServiceImpl implements Containers {
 
     @Override
     public void updateCpu(String id, long cpuShares, long cpuQuotaMicros, long cpuPeriodMicros) {
-        if (cpuShares < 0 || cpuQuotaMicros < 0 || cpuPeriodMicros < 0
-                || cpuShares + cpuQuotaMicros + cpuPeriodMicros == 0) {
-            throw new IllegalArgumentException("a CPU update needs at least one positive value and no negative one");
-        }
-        var spec = OciSpecBuilder.withCpu(containerOf(id).getSpec(), cpuShares, cpuQuotaMicros, cpuPeriodMicros);
+        updateResources(id, new ResourceUpdate(cpuShares, cpuQuotaMicros, cpuPeriodMicros, 0, 0));
+    }
+
+    @Override
+    public MemoryUsage memoryUsage(String id) {
+        return tasks.memoryUsage(id);
+    }
+
+    @Override
+    public void updateResources(String id, ResourceUpdate resources) {
+        var spec = OciSpecBuilder.withResources(containerOf(id).getSpec(), resources);
         // The task first: a value the runtime refuses must not wait in the spec for the next start.
         if (tasks.find(id).filter(task -> task.state() != ContainerState.STOPPED).isPresent()) {
-            tasks.update(id, OciSpecBuilder.cpuResources(spec));
+            tasks.update(id, OciSpecBuilder.changedResources(spec, resources));
         }
         update(containerd.services.containers.v1.Container.newBuilder().setId(id).setSpec(spec), "spec");
     }
