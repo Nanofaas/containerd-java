@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class RootlessResourceLimitsIT {
     @Test
     @Timeout(180)
-    void crunEnforcesQuotaWeightMemoryReservationAndCpuset() throws Exception {
+    void crunEnforcesQuotaWeightMemoryReservationAndCpusetAndChangesTheCpuOfARunningTask() throws Exception {
         String prefix = "io.nanofaas.containerd.";
         String socket = System.getProperty(prefix + "socket");
         assertThat(socket).as("set -Dio.nanofaas.containerd.socket to a rootless containerd socket").isNotBlank();
@@ -36,19 +36,37 @@ class RootlessResourceLimitsIT {
                     .cgroupsPath(slice + ":nanofaas:" + id).build());
             try {
                 int pid = client.containers().start(id);
-                String membership = Files.readAllLines(Path.of("/proc", Integer.toString(pid), "cgroup")).stream()
-                        .filter(line -> line.startsWith("0::")).findFirst().orElseThrow();
-                Path cgroup = Path.of("/sys/fs/cgroup").resolve(membership.substring(3).replaceFirst("^/", ""));
-                assertThat(Files.readString(cgroup.resolve("cpu.max")).trim()).isEqualTo("50000 100000");
+                assertThat(limit(pid, "cpu.max")).isEqualTo("50000 100000");
                 // OCI shares 512 -> cgroup v2 weight 1 + ((512 - 2) * 9999) / 262142 = 20.
-                assertThat(Files.readString(cgroup.resolve("cpu.weight")).trim()).isEqualTo("20");
-                assertThat(Files.readString(cgroup.resolve("memory.max")).trim()).isEqualTo("134217728");
-                assertThat(Files.readString(cgroup.resolve("memory.low")).trim()).isEqualTo("67108864");
-                assertThat(Files.readString(cgroup.resolve("cpuset.cpus")).trim()).isEqualTo(cpus);
+                assertThat(limit(pid, "cpu.weight")).isEqualTo("20");
+                assertThat(limit(pid, "memory.max")).isEqualTo("134217728");
+                assertThat(limit(pid, "memory.low")).isEqualTo("67108864");
+                assertThat(limit(pid, "cpuset.cpus")).isEqualTo(cpus);
+
+                client.containers().updateCpu(id, 1024, 150000, 0);
+
+                assertThat(client.containers().inspect(id).pid()).as("the task was not restarted").isEqualTo(pid);
+                assertThat(limit(pid, "cpu.max")).isEqualTo("150000 100000");
+                assertThat(limit(pid, "cpu.weight")).isEqualTo("39");
+                assertThat(limit(pid, "memory.max")).isEqualTo("134217728");
+                assertThat(limit(pid, "memory.low")).isEqualTo("67108864");
+                assertThat(limit(pid, "cpuset.cpus")).isEqualTo(cpus);
+
+                client.containers().stop(id);
+                assertThat(limit(client.containers().start(id), "cpu.max"))
+                        .as("the next task keeps the limit").isEqualTo("150000 100000");
             } finally {
                 client.containers().remove(id, RemoveOptions.builder().force(true).removeSnapshot(true).build());
             }
             assertThat(client.containers().pendingRemovals()).isEmpty();
         }
+    }
+
+    /** What a cgroup v2 file, such as cpu.max, says for the cgroup of a process on this host. */
+    static String limit(int pid, String file) throws Exception {
+        String membership = Files.readAllLines(Path.of("/proc", Integer.toString(pid), "cgroup")).stream()
+                .filter(line -> line.startsWith("0::")).findFirst().orElseThrow();
+        Path cgroup = Path.of("/sys/fs/cgroup").resolve(membership.substring(3).replaceFirst("^/", ""));
+        return Files.readString(cgroup.resolve(file)).trim();
     }
 }

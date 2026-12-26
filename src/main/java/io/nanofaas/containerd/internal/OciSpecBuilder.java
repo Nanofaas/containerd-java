@@ -23,6 +23,7 @@ public final class OciSpecBuilder {
     private static final Logger log = LoggerFactory.getLogger(OciSpecBuilder.class);
 
     public static final String SPEC_TYPE_URL = "types.containerd.io/opencontainers/runtime-spec/1/Spec";
+    static final String RESOURCES_TYPE_URL = "types.containerd.io/opencontainers/runtime-spec/1/LinuxResources";
     public static final String PROCESS_TYPE_URL = "types.containerd.io/opencontainers/runtime-spec/1/Process";
 
     /**
@@ -277,15 +278,7 @@ public final class OciSpecBuilder {
         Struct.Builder resources = Struct.newBuilder();
         Struct.Builder cpu = Struct.newBuilder();
         if (spec.cpuSetCpus() != null) cpu.putFields("cpus", stringValue(spec.cpuSetCpus()));
-        if (spec.cpuShares() > 0) {
-            cpu.putFields("shares", numberValue(spec.cpuShares()));
-        }
-        if (spec.cpuQuotaMicros() > 0) {
-            cpu.putFields("quota", numberValue(spec.cpuQuotaMicros()));
-        }
-        if (spec.cpuPeriodMicros() > 0) {
-            cpu.putFields("period", numberValue(spec.cpuPeriodMicros()));
-        }
+        putCpu(cpu, spec.cpuShares(), spec.cpuQuotaMicros(), spec.cpuPeriodMicros());
         if (cpu.getFieldsCount() > 0) {
             resources.putFields("cpu", structValue(cpu.build()));
         }
@@ -309,6 +302,35 @@ public final class OciSpecBuilder {
             linux.putFields("resources", structValue(resources.build()));
         }
         return linux;
+    }
+
+    private static void putCpu(Struct.Builder cpu, long shares, long quotaMicros, long periodMicros) {
+        if (shares > 0) cpu.putFields("shares", numberValue(shares));
+        if (quotaMicros > 0) cpu.putFields("quota", numberValue(quotaMicros));
+        if (periodMicros > 0) cpu.putFields("period", numberValue(periodMicros));
+    }
+
+    /** A stored container spec with these CPU values, everything else as it was; 0 keeps a value. */
+    static Any withCpu(Any spec, long shares, long quotaMicros, long periodMicros) {
+        Struct.Builder root = JsonSupport.parse(spec.getValue().toStringUtf8()).toBuilder();
+        Struct.Builder linux = child(root, "linux");
+        Struct.Builder resources = child(linux, "resources");
+        Struct.Builder cpu = child(resources, "cpu");
+        putCpu(cpu, shares, quotaMicros, periodMicros);
+        resources.putFields("cpu", structValue(cpu.build()));
+        linux.putFields("resources", structValue(resources.build()));
+        return toAny(spec.getTypeUrl(), root.putFields("linux", structValue(linux.build())).build());
+    }
+
+    /** The CPU part of a stored container spec, as the resources of a task update: what it leaves out stays. */
+    static Any cpuResources(Any spec) {
+        Struct.Builder root = JsonSupport.parse(spec.getValue().toStringUtf8()).toBuilder();
+        Struct.Builder cpu = child(child(child(root, "linux"), "resources"), "cpu");
+        return toAny(RESOURCES_TYPE_URL, Struct.newBuilder().putFields("cpu", structValue(cpu.build())).build());
+    }
+
+    private static Struct.Builder child(Struct.Builder parent, String name) {
+        return parent.getFieldsOrDefault(name, Value.getDefaultInstance()).getStructValue().toBuilder();
     }
 
     private static Struct capabilitiesValue() {

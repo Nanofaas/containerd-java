@@ -349,11 +349,16 @@ public final class ContainersServiceImpl implements Containers {
 
     private void recordExit(String id, ExitStatus exit) {
         String value = exit.code() + (exit.exitedAt() == null ? "" : " " + exit.exitedAt());
+        update(containerd.services.containers.v1.Container.newBuilder().setId(id).putLabels(EXIT_LABEL, value),
+                "labels." + EXIT_LABEL);
+    }
+
+    /** Changes one field of the stored container, leaving the others to whoever else writes them. */
+    private void update(containerd.services.containers.v1.Container.Builder container, String field) {
         try {
             stub.update(containerd.services.containers.v1.UpdateContainerRequest.newBuilder()
-                    .setContainer(containerd.services.containers.v1.Container.newBuilder()
-                            .setId(id).putLabels(EXIT_LABEL, value))
-                    .setUpdateMask(com.google.protobuf.FieldMask.newBuilder().addPaths("labels." + EXIT_LABEL))
+                    .setContainer(container)
+                    .setUpdateMask(com.google.protobuf.FieldMask.newBuilder().addPaths(field))
                     .build());
         } catch (StatusRuntimeException e) {
             throw StatusExceptionMapper.map(e, StatusExceptionMapper.ResourceKind.CONTAINER);
@@ -716,6 +721,20 @@ public final class ContainersServiceImpl implements Containers {
     @Override
     public void kill(String id, Signal signal) {
         tasks.kill(id, signal);
+    }
+
+    @Override
+    public void updateCpu(String id, long cpuShares, long cpuQuotaMicros, long cpuPeriodMicros) {
+        if (cpuShares < 0 || cpuQuotaMicros < 0 || cpuPeriodMicros < 0
+                || cpuShares + cpuQuotaMicros + cpuPeriodMicros == 0) {
+            throw new IllegalArgumentException("a CPU update needs at least one positive value and no negative one");
+        }
+        var spec = OciSpecBuilder.withCpu(containerOf(id).getSpec(), cpuShares, cpuQuotaMicros, cpuPeriodMicros);
+        // The task first: a value the runtime refuses must not wait in the spec for the next start.
+        if (tasks.find(id).filter(task -> task.state() != ContainerState.STOPPED).isPresent()) {
+            tasks.update(id, OciSpecBuilder.cpuResources(spec));
+        }
+        update(containerd.services.containers.v1.Container.newBuilder().setId(id).setSpec(spec), "spec");
     }
 
     @Override

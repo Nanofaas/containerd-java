@@ -80,7 +80,7 @@ an `exec` inside a task is a `Process`. See [Conceptual glossary](#conceptual-gl
 
 `build` also produces `-sources.jar` and `-javadoc.jar` alongside the main artifact.
 
-The Maven Central coordinate is `io.github.nanofaas:containerd-java:0.26.1`; see [publishing](#publishing-to-maven-central).
+The Maven Central coordinate is `io.github.nanofaas:containerd-java:0.27.0`; see [publishing](#publishing-to-maven-central).
 
 Changes between releases are listed in [CHANGELOG.md](CHANGELOG.md). Note that 0.3.0 requires Java 22 and carries other breaking
 changes; 0.2.0 did too.
@@ -111,6 +111,17 @@ Requires the container's task to already be `RUNNING`; internally, IO travels ov
 An exec runs under the same privilege rules as the container's entrypoint: `no_new_privs` is
 off, as it is by default in docker and `ctr`, so setuid binaries behave the same way whichever
 way the command is started.
+
+### Change the CPU of a running container
+
+```java
+// shares, quota and period; 0 leaves a value as it is
+client.containers().updateCpu(id, 0, 150_000, 100_000);   // 1.5 CPUs
+```
+
+The process keeps running: `Tasks.Update` writes the new values to its cgroup. They are also
+kept in the container's stored spec, so a task started later has them too. A value the runtime
+refuses, such as a quota below 1000 microseconds, throws and changes nothing.
 
 ### Events
 
@@ -231,7 +242,8 @@ Snapshot removal is explicit (`RemoveOptions.removeSnapshot(true)`) and idempote
 - **Anonymous registry pulls only** — no registry authentication/credentials customization yet
   (the Transfer API's `OCIRegistry.resolver` supports auth, but this library doesn't expose it).
 - **No checkpoint/restore.**
-- **No `Tasks.Update`** (live resource-limit changes on a running task).
+- **Only the CPU of a running task can change** (`updateCpu`); memory and the other limits are
+  set when the container is created.
 - **No TTY/PTY support** — `exec`/task IO is FIFO-only, `terminal` is always `false`.
 - **Container output is one combined stream.** `Containers.logs(id)` returns stdout and stderr
   interleaved, and only for containers created with `ContainerSpec.logDirectory(...)`: containerd
@@ -364,7 +376,7 @@ concepts is the fastest way to reason about this library correctly:
    (`EventsServiceImpl`) both run on virtual threads; event streams auto-reconnect with
    exponential backoff.
 8. **Known limitations:** Linux-only; anonymous registry pulls (no auth customization yet); no
-   checkpoint/restore, TTY, or `Tasks.Update`; `exec` requires a running task; event topic
+   checkpoint/restore or TTY; `Tasks.Update` only for CPU; `exec` requires a running task; event topic
    filtering is client-side (see R25 below).
 9. **containerd-version-specific assumptions:** API pinned to v2.2.1 (protos vendored under
    `src/main/proto`, upgrade = replace files + bump the `containerdApiVersion` property in
@@ -542,8 +554,8 @@ licence. See [NOTICE](NOTICE).
 ## Recoverable lifecycle
 
 The libraries are available on Maven Central as
-`io.github.nanofaas:containerd-java:0.26.1` (core) and
-`io.github.nanofaas:containerd-java-cni:0.26.1` (core plus
+`io.github.nanofaas:containerd-java:0.27.0` (core) and
+`io.github.nanofaas:containerd-java-cni:0.27.0` (core plus
 `io.github.nanofaas:libcni-java:0.25.0` transitively), without download credentials.
 Both include source/Javadoc artifacts;
 native reachability metadata ships in core and in the transitive libcni artifact.
@@ -560,7 +572,7 @@ Consumers need only the CNI coordinate when networking is required:
 
 ```groovy
 repositories { mavenCentral() }
-dependencies { implementation 'io.github.nanofaas:containerd-java-cni:0.26.1' }
+dependencies { implementation 'io.github.nanofaas:containerd-java-cni:0.27.0' }
 ```
 
 Choose a persistent `ContainerdClient.builder().stateDirectory(path)`. The client scopes files as
@@ -613,7 +625,7 @@ publications, including their POMs, sources and Javadoc.
 
 See the companion library's [publishing guide](https://github.com/Nanofaas/libcni-java/blob/master/docs/publishing.md)
 for namespace verification, token/key setup and the first release order. Publish
-libcni `v0.25.0` before containerd `v0.26.1`: CI consumes libcni from Central.
+libcni `v0.25.0` before containerd `v0.27.0`: CI consumes libcni from Central.
 The existing workflow publishes only from a `v*` tag whose number matches
 `build.gradle.kts`, after its unit and integration/native jobs pass. Both core
 and CNI artifacts are released together by `publishAggregationToCentralPortal`.
