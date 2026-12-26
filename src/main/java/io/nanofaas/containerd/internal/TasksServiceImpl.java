@@ -1,5 +1,8 @@
 package io.nanofaas.containerd.internal;
 
+import com.google.protobuf.Any;
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.protobuf.UnknownFieldSet;
 import io.grpc.ManagedChannel;
 import io.grpc.StatusRuntimeException;
 import io.nanofaas.containerd.*;
@@ -93,13 +96,51 @@ final class TasksServiceImpl {
     }
 
     /** Changes the limits of a running task; {@code resources} holds only what changes. */
-    void update(String containerId, com.google.protobuf.Any resources) {
+    void update(String containerId, Any resources) {
         log.debug("task update: containerId={}", containerId);
         try {
             stub.update(containerd.services.tasks.v1.UpdateTaskRequest.newBuilder()
                     .setContainerId(containerId).setResources(resources).build());
         } catch (StatusRuntimeException e) {
             throw StatusExceptionMapper.map(e, StatusExceptionMapper.ResourceKind.TASK);
+        }
+    }
+
+    /** The memory the task's cgroup holds, and its limit. */
+    MemoryUsage memoryUsage(String containerId) {
+        containerd.services.tasks.v1.MetricsResponse response;
+        try {
+            response = stub.metrics(containerd.services.tasks.v1.MetricsRequest.newBuilder()
+                    .addFilters("id==\"" + containerId + "\"").build());
+        } catch (StatusRuntimeException e) {
+            throw StatusExceptionMapper.map(e, StatusExceptionMapper.ResourceKind.TASK);
+        }
+        // containerd leaves out a task it cannot measure. The id is checked here too, so that a use
+        // never belongs to another container whatever the daemon makes of the filter.
+        return response.getMetricsList().stream().filter(metric -> containerId.equals(metric.getId()))
+                .map(metric -> memoryUsage(metric.getData())).filter(memory -> memory.usedBytes() > 0).findFirst()
+                .orElseThrow(() -> new ContainerdException("containerd reports no memory use for " + containerId));
+    }
+
+    /**
+     * {@code memory.usage} and {@code memory.usage_limit} of a containerd/cgroups v2 Metrics message, or
+     * no use without one. The field numbers are read directly: the message is not part of the containerd
+     * API this library vendors.
+     */
+    private static MemoryUsage memoryUsage(Any metrics) {
+        var unknown = new MemoryUsage(0, 0);
+        if (!metrics.getTypeUrl().endsWith("io.containerd.cgroups.v2.Metrics")) return unknown;
+        try {
+            var memory = UnknownFieldSet.parseFrom(metrics.getValue()).getField(4).getLengthDelimitedList();
+            if (memory.isEmpty()) return unknown;
+            var fields = UnknownFieldSet.parseFrom(memory.getFirst());
+            var usage = fields.getField(32).getVarintList();
+            var limit = fields.getField(33).getVarintList();
+            if (usage.isEmpty() || limit.isEmpty()) return unknown;
+            // No limit is the highest unsigned value, which a long reads as -1.
+            return new MemoryUsage(usage.getFirst(), limit.getFirst() < 0 ? Long.MAX_VALUE : limit.getFirst());
+        } catch (InvalidProtocolBufferException e) {
+            throw new ContainerdException("containerd reports metrics that cannot be read", e);
         }
     }
 

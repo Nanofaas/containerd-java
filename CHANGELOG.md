@@ -4,6 +4,16 @@ All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the major version is 0, minor
 versions may carry breaking changes.
 
+## [0.28.0]
+
+### Added
+
+- `Containers.updateResources(id, ResourceUpdate)` changes the memory limit and reservation of a
+  container together with its CPU, without restarting it. `updateCpu` stays and does the same for
+  the CPU alone.
+- `Containers.memoryUsage(id)` returns the memory a running container holds and its limit, to compare
+  with a lower limit before setting it. It needs cgroup v2.
+
 ## [0.27.0]
 
 ### Added

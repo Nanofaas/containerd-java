@@ -6,6 +6,7 @@ import com.google.protobuf.ListValue;
 import com.google.protobuf.Struct;
 import com.google.protobuf.Value;
 import io.nanofaas.containerd.ContainerSpec;
+import io.nanofaas.containerd.ResourceUpdate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -283,10 +284,7 @@ public final class OciSpecBuilder {
             resources.putFields("cpu", structValue(cpu.build()));
         }
         Struct.Builder memory = Struct.newBuilder();
-        if (spec.memoryReservationBytes() > 0) memory.putFields("reservation", numberValue(spec.memoryReservationBytes()));
-        if (spec.memoryLimitBytes() > 0) {
-            memory.putFields("limit", numberValue(spec.memoryLimitBytes()));
-        }
+        putMemory(memory, spec.memoryReservationBytes(), spec.memoryLimitBytes());
         if (spec.memorySwapLimitBytes() > 0) {
             memory.putFields("swap", numberValue(spec.memorySwapLimitBytes()));
         }
@@ -310,23 +308,46 @@ public final class OciSpecBuilder {
         if (periodMicros > 0) cpu.putFields("period", numberValue(periodMicros));
     }
 
-    /** A stored container spec with these CPU values, everything else as it was; 0 keeps a value. */
-    static Any withCpu(Any spec, long shares, long quotaMicros, long periodMicros) {
+    private static void putMemory(Struct.Builder memory, long reservationBytes, long limitBytes) {
+        if (reservationBytes > 0) memory.putFields("reservation", numberValue(reservationBytes));
+        if (limitBytes > 0) memory.putFields("limit", numberValue(limitBytes));
+    }
+
+    /** A stored container spec with these limits, everything else as it was; 0 keeps a value. */
+    static Any withResources(Any spec, ResourceUpdate update) {
         Struct.Builder root = JsonSupport.parse(spec.getValue().toStringUtf8()).toBuilder();
         Struct.Builder linux = child(root, "linux");
         Struct.Builder resources = child(linux, "resources");
-        Struct.Builder cpu = child(resources, "cpu");
-        putCpu(cpu, shares, quotaMicros, periodMicros);
-        resources.putFields("cpu", structValue(cpu.build()));
+        if (changesCpu(update)) {
+            Struct.Builder cpu = child(resources, "cpu");
+            putCpu(cpu, update.cpuShares(), update.cpuQuotaMicros(), update.cpuPeriodMicros());
+            resources.putFields("cpu", structValue(cpu.build()));
+        }
+        if (changesMemory(update)) {
+            Struct.Builder memory = child(resources, "memory");
+            putMemory(memory, update.memoryReservationBytes(), update.memoryLimitBytes());
+            resources.putFields("memory", structValue(memory.build()));
+        }
         linux.putFields("resources", structValue(resources.build()));
         return toAny(spec.getTypeUrl(), root.putFields("linux", structValue(linux.build())).build());
     }
 
-    /** The CPU part of a stored container spec, as the resources of a task update: what it leaves out stays. */
-    static Any cpuResources(Any spec) {
+    /** The parts of a stored container spec that {@code update} changed, for a task update: what it leaves out stays. */
+    static Any changedResources(Any spec, ResourceUpdate update) {
         Struct.Builder root = JsonSupport.parse(spec.getValue().toStringUtf8()).toBuilder();
-        Struct.Builder cpu = child(child(child(root, "linux"), "resources"), "cpu");
-        return toAny(RESOURCES_TYPE_URL, Struct.newBuilder().putFields("cpu", structValue(cpu.build())).build());
+        Struct.Builder resources = child(child(root, "linux"), "resources");
+        Struct.Builder changed = Struct.newBuilder();
+        if (changesCpu(update)) changed.putFields("cpu", resources.getFieldsOrThrow("cpu"));
+        if (changesMemory(update)) changed.putFields("memory", resources.getFieldsOrThrow("memory"));
+        return toAny(RESOURCES_TYPE_URL, changed.build());
+    }
+
+    private static boolean changesCpu(ResourceUpdate update) {
+        return (update.cpuShares() | update.cpuQuotaMicros() | update.cpuPeriodMicros()) != 0;
+    }
+
+    private static boolean changesMemory(ResourceUpdate update) {
+        return (update.memoryLimitBytes() | update.memoryReservationBytes()) != 0;
     }
 
     private static Struct.Builder child(Struct.Builder parent, String name) {

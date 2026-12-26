@@ -43,18 +43,22 @@ class RootlessResourceLimitsIT {
                 assertThat(limit(pid, "memory.low")).isEqualTo("67108864");
                 assertThat(limit(pid, "cpuset.cpus")).isEqualTo(cpus);
 
-                client.containers().updateCpu(id, 1024, 150000, 0);
+                client.containers().updateResources(id,
+                        new ResourceUpdate(1024, 150000, 0, 268435456, 134217728));
 
                 assertThat(client.containers().inspect(id).pid()).as("the task was not restarted").isEqualTo(pid);
                 assertThat(limit(pid, "cpu.max")).isEqualTo("150000 100000");
                 assertThat(limit(pid, "cpu.weight")).isEqualTo("39");
-                assertThat(limit(pid, "memory.max")).isEqualTo("134217728");
-                assertThat(limit(pid, "memory.low")).isEqualTo("67108864");
+                assertThat(limit(pid, "memory.max")).isEqualTo("268435456");
+                assertThat(limit(pid, "memory.low")).isEqualTo("134217728");
+                assertThat(client.containers().memoryUsage(id).usedBytes()).isBetween(1L, 134217728L);
+                assertThat(client.containers().memoryUsage(id).limitBytes()).isEqualTo(268435456);
                 assertThat(limit(pid, "cpuset.cpus")).isEqualTo(cpus);
 
                 client.containers().stop(id);
-                assertThat(limit(client.containers().start(id), "cpu.max"))
-                        .as("the next task keeps the limit").isEqualTo("150000 100000");
+                int next = client.containers().start(id);
+                assertThat(limit(next, "cpu.max")).as("the next task keeps the limits").isEqualTo("150000 100000");
+                assertThat(limit(next, "memory.max")).isEqualTo("268435456");
             } finally {
                 client.containers().remove(id, RemoveOptions.builder().force(true).removeSnapshot(true).build());
             }

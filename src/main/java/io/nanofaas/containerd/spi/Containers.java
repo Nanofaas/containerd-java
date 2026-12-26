@@ -105,12 +105,34 @@ public interface Containers {
     void kill(String id, Signal signal);
 
     /**
-     * Changes how much CPU a container may use, without restarting it. A running task gets the new
-     * values at once; they are also kept in the container's spec, so a task started later has them
-     * too. Without a running task only the spec changes.
+     * Changes how much CPU and memory a container may use, without restarting it. A running task gets
+     * the new values at once; they are also kept in the container's spec, so a task started later has
+     * them too. Without a running task only the spec changes.
      *
-     * <p>If the runtime refuses the values, neither the task nor the spec changes. If they reach the
-     * task but cannot be kept in the spec, this throws: call it again with the same values.
+     * <p>If the runtime refuses a value, the spec does not change; the task may already have others
+     * of the same update. If they reach the task but cannot be kept in the spec, this throws: call it
+     * again with the same values.
+     *
+     * <p>A memory limit below what the container holds makes the kernel kill it when it cannot free
+     * enough: compare the limit with {@link #memoryUsage} first. A swap limit set at creation stays
+     * as it is, and the runtime refuses a memory limit above it.
+     *
+     * @param id container id
+     * @param resources what to change
+     */
+    void updateResources(String id, ResourceUpdate resources);
+
+    /**
+     * The memory the container holds now, and its limit.
+     *
+     * @param id container id; its task must be running
+     * @return the {@code memory.current} and {@code memory.max} of its cgroup
+     * @throws ContainerdException if containerd does not report it, as on a cgroup v1 host
+     */
+    MemoryUsage memoryUsage(String id);
+
+    /**
+     * Changes how much CPU a container may use, like {@link #updateResources}.
      *
      * @param id container id
      * @param cpuShares relative CPU weight against other containers; 0 leaves it as it is
