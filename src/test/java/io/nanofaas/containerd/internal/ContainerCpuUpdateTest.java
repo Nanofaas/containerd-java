@@ -1,0 +1,180 @@
+package io.nanofaas.containerd.internal;
+
+import com.google.protobuf.Any;
+import com.google.protobuf.Empty;
+import com.google.protobuf.Struct;
+import io.grpc.ManagedChannel;
+import io.grpc.Status;
+import io.grpc.inprocess.InProcessChannelBuilder;
+import io.grpc.inprocess.InProcessServerBuilder;
+import io.grpc.stub.StreamObserver;
+import io.nanofaas.containerd.ContainerNotFoundException;
+import io.nanofaas.containerd.ContainerSpec;
+import io.nanofaas.containerd.ContainerdException;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/** updateCpu changes the running task and the stored spec the next task is created from. */
+class ContainerCpuUpdateTest {
+
+    private final List<containerd.services.tasks.v1.UpdateTaskRequest> taskUpdates = new ArrayList<>();
+    private final List<containerd.services.containers.v1.UpdateContainerRequest> containerUpdates = new ArrayList<>();
+    private Any stored = OciSpecBuilder.buildContainerSpec(ContainerSpec.builder().id("c1").image("alpine:latest")
+            .command(List.of("sleep", "300")).cpuSetCpus("0-1").cpuShares(256).cpuQuotaMicros(50_000)
+            .cpuPeriodMicros(100_000).memoryLimitBytes(134_217_728).build(), ImageConfig.EMPTY, List.of());
+    private containerd.v1.types.Status task = containerd.v1.types.Status.RUNNING;
+    private Status taskUpdateFailure;
+    private io.grpc.Server server;
+    private ManagedChannel channel;
+    private ContainersServiceImpl containers;
+
+    @BeforeEach
+    void startDaemon() throws Exception {
+        String name = InProcessServerBuilder.generateName();
+        server = InProcessServerBuilder.forName(name).directExecutor()
+                .addService(new containerd.services.containers.v1.ContainersGrpc.ContainersImplBase() {
+                    @Override
+                    public void get(containerd.services.containers.v1.GetContainerRequest request,
+                                    StreamObserver<containerd.services.containers.v1.GetContainerResponse> o) {
+                        if (!request.getId().equals("c1")) {
+                            o.onError(Status.NOT_FOUND.asRuntimeException());
+                            return;
+                        }
+                        o.onNext(containerd.services.containers.v1.GetContainerResponse.newBuilder()
+                                .setContainer(containerd.services.containers.v1.Container.newBuilder()
+                                        .setId("c1").putLabels("owner", "test").setSpec(stored)).build());
+                        o.onCompleted();
+                    }
+
+                    @Override
+                    public void update(containerd.services.containers.v1.UpdateContainerRequest request,
+                                       StreamObserver<containerd.services.containers.v1.UpdateContainerResponse> o) {
+                        containerUpdates.add(request);
+                        stored = request.getContainer().getSpec();
+                        o.onNext(containerd.services.containers.v1.UpdateContainerResponse.getDefaultInstance());
+                        o.onCompleted();
+                    }
+                })
+                .addService(new containerd.services.tasks.v1.TasksGrpc.TasksImplBase() {
+                    @Override
+                    public void get(containerd.services.tasks.v1.GetRequest request,
+                                    StreamObserver<containerd.services.tasks.v1.GetResponse> o) {
+                        if (task == null) {
+                            o.onError(Status.NOT_FOUND.asRuntimeException());
+                            return;
+                        }
+                        o.onNext(containerd.services.tasks.v1.GetResponse.newBuilder()
+                                .setProcess(containerd.v1.types.Process.newBuilder()
+                                        .setContainerId("c1").setPid(42).setStatus(task)).build());
+                        o.onCompleted();
+                    }
+
+                    @Override
+                    public void update(containerd.services.tasks.v1.UpdateTaskRequest request,
+                                       StreamObserver<Empty> o) {
+                        if (taskUpdateFailure != null) {
+                            o.onError(taskUpdateFailure.asRuntimeException());
+                            return;
+                        }
+                        taskUpdates.add(request);
+                        o.onNext(Empty.getDefaultInstance());
+                        o.onCompleted();
+                    }
+                })
+                .build().start();
+        channel = InProcessChannelBuilder.forName(name).directExecutor().build();
+        containers = TestServices.containers(channel);
+    }
+
+    @AfterEach
+    void stopDaemon() {
+        channel.shutdownNow();
+        server.shutdownNow();
+    }
+
+    @Test
+    void aRunningTaskGetsTheNewCpuAndKeepsTheRest() {
+        containers.updateCpu("c1", 512, 150_000, 100_000);
+
+        assertThat(taskUpdates).hasSize(1);
+        var request = taskUpdates.getFirst();
+        assertThat(request.getContainerId()).isEqualTo("c1");
+        assertThat(request.getResources().getTypeUrl())
+                .isEqualTo("types.containerd.io/opencontainers/runtime-spec/1/LinuxResources");
+        assertThat(request.getResources().getValue().toStringUtf8())
+                .isEqualTo("{\"cpu\":{\"cpus\":\"0-1\",\"shares\":512,\"quota\":150000,\"period\":100000}}");
+    }
+
+    @Test
+    void theStoredSpecKeepsTheNewCpuForTheNextTaskAndNothingElseChanges() {
+        Struct before = spec();
+
+        containers.updateCpu("c1", 512, 150_000, 100_000);
+
+        assertThat(containerUpdates).hasSize(1);
+        assertThat(containerUpdates.getFirst().getUpdateMask().getPathsList()).containsExactly("spec");
+        assertThat(stored.getTypeUrl()).isEqualTo(OciSpecBuilder.SPEC_TYPE_URL);
+        assertThat(JsonSupport.print(spec())).isEqualTo(JsonSupport.print(before)
+                .replace("\"shares\":256,\"quota\":50000", "\"shares\":512,\"quota\":150000"));
+    }
+
+    @Test
+    void zeroLeavesAValueAsItIs() {
+        containers.updateCpu("c1", 0, 200_000, 0);
+
+        assertThat(taskUpdates.getFirst().getResources().getValue().toStringUtf8())
+                .isEqualTo("{\"cpu\":{\"cpus\":\"0-1\",\"shares\":256,\"quota\":200000,\"period\":100000}}");
+    }
+
+    @Test
+    void aContainerCreatedWithoutLimitsCanGetThem() {
+        stored = OciSpecBuilder.buildContainerSpec(ContainerSpec.builder().id("c1").image("alpine:latest").build(), ImageConfig.EMPTY, List.of());
+
+        containers.updateCpu("c1", 0, 50_000, 100_000);
+
+        assertThat(JsonSupport.print(spec())).contains("\"resources\":{\"cpu\":{\"quota\":50000,\"period\":100000}}");
+    }
+
+    @Test
+    void withoutARunningTaskOnlyTheStoredSpecChanges() {
+        for (var status : new containerd.v1.types.Status[] {null, containerd.v1.types.Status.STOPPED}) {
+            task = status;
+            containers.updateCpu("c1", 0, 200_000, 0);
+        }
+
+        assertThat(taskUpdates).isEmpty();
+        assertThat(containerUpdates).hasSize(2);
+        assertThat(JsonSupport.print(spec())).contains("\"quota\":200000");
+    }
+
+    /** The next task must not start with a limit the runtime has just refused. */
+    @Test
+    void aLimitTheRuntimeRefusesIsNotStored() {
+        taskUpdateFailure = Status.UNKNOWN.withDescription("write cpu.max: invalid argument");
+
+        assertThatThrownBy(() -> containers.updateCpu("c1", 0, 10, 0))
+                .isInstanceOf(ContainerdException.class).hasMessageContaining("invalid argument");
+
+        assertThat(containerUpdates).isEmpty();
+    }
+
+    @Test
+    void anUnknownContainerAndAValueBelowZeroAreRefused() {
+        assertThatThrownBy(() -> containers.updateCpu("missing", 0, 50_000, 0))
+                .isInstanceOf(ContainerNotFoundException.class);
+        assertThatThrownBy(() -> containers.updateCpu("c1", 0, -1, 0)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> containers.updateCpu("c1", 0, 0, 0)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(taskUpdates).isEmpty();
+    }
+
+    private Struct spec() {
+        return JsonSupport.parse(stored.getValue().toStringUtf8());
+    }
+}

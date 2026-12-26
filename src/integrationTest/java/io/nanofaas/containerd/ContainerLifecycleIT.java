@@ -102,6 +102,43 @@ class ContainerLifecycleIT extends ContainerdConnectionIT {
     }
 
     @Test
+    @Timeout(120)
+    void theCpuOfARunningTaskChangesAndTheNextTaskKeepsIt() throws Exception {
+        assertCpuUpdate(client);
+    }
+
+    private static void assertCpuUpdate(io.nanofaas.containerd.spi.ContainerdClient client) throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                java.nio.file.Files.exists(java.nio.file.Path.of("/sys/fs/cgroup/cgroup.controllers")),
+                "cgroup v2 is not mounted");
+        String id = "it-cpu-" + UUID.randomUUID();
+        client.containers().create(ContainerSpec.builder().id(id).image(ALPINE)
+                .command(List.of("/bin/sh", "-c", "while true; do sleep 5; done"))
+                .cpuQuotaMicros(50_000).cpuPeriodMicros(100_000).memoryLimitBytes(134_217_728).build());
+        try {
+            int pid = client.containers().start(id);
+            assertThat(RootlessResourceLimitsIT.limit(pid, "cpu.max")).isEqualTo("50000 100000");
+
+            client.containers().updateCpu(id, 0, 150_000, 0);
+
+            assertThat(client.containers().inspect(id).pid()).isEqualTo(pid);
+            assertThat(RootlessResourceLimitsIT.limit(pid, "cpu.max")).isEqualTo("150000 100000");
+            assertThat(RootlessResourceLimitsIT.limit(pid, "memory.max")).isEqualTo("134217728");
+
+            // Far below what the kernel accepts: refused, and neither the task nor the spec keeps it.
+            assertThatThrownBy(() -> client.containers().updateCpu(id, 0, 10, 0))
+                    .isInstanceOf(ContainerdException.class);
+            assertThat(RootlessResourceLimitsIT.limit(pid, "cpu.max")).isEqualTo("150000 100000");
+
+            client.containers().stop(id);
+            assertThat(RootlessResourceLimitsIT.limit(client.containers().start(id), "cpu.max"))
+                    .isEqualTo("150000 100000");
+        } finally {
+            client.containers().remove(id, RemoveOptions.builder().removeSnapshot(true).force(true).build());
+        }
+    }
+
+    @Test
     @Timeout(180)
     void runsUnderCrunAsWellAsRunc() throws Exception {
         // The runtime this library names in its own specification, and which nothing exercised:
@@ -124,6 +161,7 @@ class ContainerLifecycleIT extends ContainerdConnectionIT {
                 crunClient.containers().start(id);
                 assertThat(crunClient.containers().exec(id, List.of("/bin/sh", "-c", "echo from-crun"))
                         .stdout()).contains("from-crun");
+                assertCpuUpdate(crunClient);
             } finally {
                 crunClient.containers().remove(id,
                         RemoveOptions.builder().removeSnapshot(true).force(true).build());

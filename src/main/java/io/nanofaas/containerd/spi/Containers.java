@@ -105,6 +105,22 @@ public interface Containers {
     void kill(String id, Signal signal);
 
     /**
+     * Changes how much CPU a container may use, without restarting it. A running task gets the new
+     * values at once; they are also kept in the container's spec, so a task started later has them
+     * too. Without a running task only the spec changes.
+     *
+     * <p>If the runtime refuses the values, neither the task nor the spec changes. If they reach the
+     * task but cannot be kept in the spec, this throws: call it again with the same values.
+     *
+     * @param id container id
+     * @param cpuShares relative CPU weight against other containers; 0 leaves it as it is
+     * @param cpuQuotaMicros CFS quota: microseconds of CPU time per period; 0 leaves it as it is
+     * @param cpuPeriodMicros CFS period the quota is measured over; 0 leaves it as it is
+     * @throws IllegalArgumentException if a value is negative or all of them are 0
+     */
+    void updateCpu(String id, long cpuShares, long cpuQuotaMicros, long cpuPeriodMicros);
+
+    /**
      * Blocks until the container's init process exits.
      *
      * @param id container id

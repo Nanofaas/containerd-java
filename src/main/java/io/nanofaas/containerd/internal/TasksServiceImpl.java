@@ -92,6 +92,17 @@ final class TasksServiceImpl {
         }
     }
 
+    /** Changes the limits of a running task; {@code resources} holds only what changes. */
+    void update(String containerId, com.google.protobuf.Any resources) {
+        log.debug("task update: containerId={}", containerId);
+        try {
+            stub.update(containerd.services.tasks.v1.UpdateTaskRequest.newBuilder()
+                    .setContainerId(containerId).setResources(resources).build());
+        } catch (StatusRuntimeException e) {
+            throw StatusExceptionMapper.map(e, StatusExceptionMapper.ResourceKind.TASK);
+        }
+    }
+
     /**
      * Blocks until the task exits, or until {@code timeout} elapses when it is not null. A timeout
      * surfaces as the raw DEADLINE_EXCEEDED status so callers can tell it from a failure.

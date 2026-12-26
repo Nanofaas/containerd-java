@@ -4,6 +4,14 @@ All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the major version is 0, minor
 versions may carry breaking changes.
 
+## [Unreleased]
+
+### Added
+
+- `Containers.updateCpu(id, shares, quota, period)` changes the CPU shares, quota and period of
+  a container without restarting it. The running task gets them through `Tasks.Update`, and the
+  stored spec keeps them for a task started later.
+
 ## [0.26.1]
 
 ### Fixed

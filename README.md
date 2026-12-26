@@ -112,6 +112,17 @@ An exec runs under the same privilege rules as the container's entrypoint: `no_n
 off, as it is by default in docker and `ctr`, so setuid binaries behave the same way whichever
 way the command is started.
 
+### Change the CPU of a running container
+
+```java
+// shares, quota and period; 0 leaves a value as it is
+client.containers().updateCpu(id, 0, 150_000, 100_000);   // 1.5 CPUs
+```
+
+The process keeps running: `Tasks.Update` writes the new values to its cgroup. They are also
+kept in the container's stored spec, so a task started later has them too. A value the runtime
+refuses, such as a quota below 1000 microseconds, throws and changes nothing.
+
 ### Events
 
 ```java
@@ -231,7 +242,8 @@ Snapshot removal is explicit (`RemoveOptions.removeSnapshot(true)`) and idempote
 - **Anonymous registry pulls only** — no registry authentication/credentials customization yet
   (the Transfer API's `OCIRegistry.resolver` supports auth, but this library doesn't expose it).
 - **No checkpoint/restore.**
-- **No `Tasks.Update`** (live resource-limit changes on a running task).
+- **Only the CPU of a running task can change** (`updateCpu`); memory and the other limits are
+  set when the container is created.
 - **No TTY/PTY support** — `exec`/task IO is FIFO-only, `terminal` is always `false`.
 - **Container output is one combined stream.** `Containers.logs(id)` returns stdout and stderr
   interleaved, and only for containers created with `ContainerSpec.logDirectory(...)`: containerd
@@ -364,7 +376,7 @@ concepts is the fastest way to reason about this library correctly:
    (`EventsServiceImpl`) both run on virtual threads; event streams auto-reconnect with
    exponential backoff.
 8. **Known limitations:** Linux-only; anonymous registry pulls (no auth customization yet); no
-   checkpoint/restore, TTY, or `Tasks.Update`; `exec` requires a running task; event topic
+   checkpoint/restore or TTY; `Tasks.Update` only for CPU; `exec` requires a running task; event topic
    filtering is client-side (see R25 below).
 9. **containerd-version-specific assumptions:** API pinned to v2.2.1 (protos vendored under
    `src/main/proto`, upgrade = replace files + bump the `containerdApiVersion` property in
