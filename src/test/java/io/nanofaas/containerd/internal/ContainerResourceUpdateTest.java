@@ -11,6 +11,7 @@ import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.StreamObserver;
 import io.nanofaas.containerd.ContainerNotFoundException;
 import io.nanofaas.containerd.ContainerSpec;
+import io.nanofaas.containerd.ContainerUsage;
 import io.nanofaas.containerd.ContainerdException;
 import io.nanofaas.containerd.MemoryUsage;
 import io.nanofaas.containerd.ResourceUpdate;
@@ -18,6 +19,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -242,6 +245,62 @@ class ContainerResourceUpdateTest {
 
         metrics.set(0, metric("c1", "io.containerd.cgroups.v2.Metrics", null, 268_435_456));
         assertThatThrownBy(() -> containers.memoryUsage("c1")).isInstanceOf(ContainerdException.class);
+    }
+
+    @Test
+    void usageIsWhatTheContainersCgroupHasCounted() {
+        metrics.add(measured("other", "io.containerd.cgroups.v2.Metrics", 1L, 2L, 3L));
+        metrics.add(measured("c1", "io.containerd.cgroups.v2.Metrics", 270_801L, 120_909_824L, 64_839_680L));
+
+        assertThat(containers.usage("c1")).isEqualTo(new ContainerUsage(Instant.ofEpochSecond(1_798_441_912L, 298_000_000),
+                Duration.ofNanos(270_801_000), 120_909_824, 64_839_680));
+    }
+
+    /** Protobuf leaves out a zero, which is what a container that read no file has. */
+    @Test
+    void aContainerWithoutFileCacheHasNone() {
+        metrics.add(measured("c1", "io.containerd.cgroups.v2.Metrics", 1_000L, 4_096L, null));
+
+        assertThat(containers.usage("c1").inactiveFileBytes()).isZero();
+    }
+
+    @Test
+    void anUnknownUsageIsAnError() {
+        assertThatThrownBy(() -> containers.usage("c1")).isInstanceOf(ContainerdException.class);
+
+        metrics.add(measured("c1", "io.containerd.cgroups.v1.Metrics", 1_000L, 4_096L, 0L));
+        assertThatThrownBy(() -> containers.usage("c1")).isInstanceOf(ContainerdException.class);
+
+        metrics.set(0, measured("c1", "io.containerd.cgroups.v2.Metrics", null, 4_096L, 0L));
+        assertThatThrownBy(() -> containers.usage("c1")).isInstanceOf(ContainerdException.class);
+
+        metrics.set(0, measured("c1", "io.containerd.cgroups.v2.Metrics", 1_000L, null, 0L));
+        assertThatThrownBy(() -> containers.usage("c1")).isInstanceOf(ContainerdException.class);
+    }
+
+    /** Metrics{cpu = 2: CPUStat{usage_usec = 1}, memory = 4: MemoryStat{inactive_file = 13, usage = 32}}. */
+    private static containerd.types.Metric measured(String id, String type, Long cpuMicros, Long memory, Long inactiveFile) {
+        var cpu = UnknownFieldSet.newBuilder();
+        if (cpuMicros != null) {
+            cpu.addField(1, varint(cpuMicros));
+        }
+        var held = UnknownFieldSet.newBuilder();
+        if (inactiveFile != null) {
+            held.addField(13, varint(inactiveFile));
+        }
+        if (memory != null) {
+            held.addField(32, varint(memory));
+        }
+        var data = UnknownFieldSet.newBuilder()
+                .addField(2, UnknownFieldSet.Field.newBuilder().addLengthDelimited(cpu.build().toByteString()).build())
+                .addField(4, UnknownFieldSet.Field.newBuilder().addLengthDelimited(held.build().toByteString()).build());
+        return containerd.types.Metric.newBuilder().setId(id)
+                .setTimestamp(com.google.protobuf.Timestamp.newBuilder().setSeconds(1_798_441_912L).setNanos(298_000_000))
+                .setData(Any.newBuilder().setTypeUrl(type).setValue(data.build().toByteString())).build();
+    }
+
+    private static UnknownFieldSet.Field varint(long value) {
+        return UnknownFieldSet.Field.newBuilder().addVarint(value).build();
     }
 
     /** Metrics{memory = 4: MemoryStat{usage = 32, usage_limit = 33}} of containerd/cgroups, beside a field to skip. */

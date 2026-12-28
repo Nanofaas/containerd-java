@@ -132,6 +132,15 @@ public interface Containers {
     MemoryUsage memoryUsage(String id);
 
     /**
+     * The CPU time and the memory the container has used.
+     *
+     * @param id container id; its task must be running
+     * @return what the {@code cpu.stat}, {@code memory.current} and {@code memory.stat} of its cgroup say
+     * @throws ContainerdException if containerd does not report it, as on a cgroup v1 host
+     */
+    ContainerUsage usage(String id);
+
+    /**
      * Changes how much CPU a container may use, like {@link #updateResources}.
      *
      * @param id container id
