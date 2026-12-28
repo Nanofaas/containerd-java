@@ -4,6 +4,13 @@ All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the major version is 0, minor
 versions may carry breaking changes.
 
+## [0.29.0]
+
+### Added
+
+- `Containers.usage(id)` returns the CPU time and the memory a running container has used, with the
+  page cache the kernel can drop told apart, and when containerd measured them. It needs cgroup v2.
+
 ## [0.28.0]
 
 ### Added

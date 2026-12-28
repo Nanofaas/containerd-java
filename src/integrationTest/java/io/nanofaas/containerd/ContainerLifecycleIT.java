@@ -3,12 +3,15 @@ package io.nanofaas.containerd;
 import org.junit.jupiter.api.*;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
 
 @Tag("integration")
 class ContainerLifecycleIT extends ContainerdConnectionIT {
@@ -142,9 +145,18 @@ class ContainerLifecycleIT extends ContainerdConnectionIT {
             assertThat(memory.usedBytes()).isPositive().isCloseTo(
                     Long.parseLong(RootlessResourceLimitsIT.limit(pid, "memory.current")),
                     org.assertj.core.data.Offset.offset(2L << 20));
+            Duration cpuBefore = cpuTime(pid);
+            ContainerUsage usage = client.containers().usage(id);
+            assertThat(usage.cpuTime()).isPositive().isBetween(cpuBefore, cpuTime(pid));
+            assertThat(usage.measuredAt()).isCloseTo(Instant.now(), within(5, ChronoUnit.SECONDS));
+            assertThat(usage.memoryBytes()).isPositive().isCloseTo(
+                    Long.parseLong(RootlessResourceLimitsIT.limit(pid, "memory.current")),
+                    org.assertj.core.data.Offset.offset(2L << 20));
+            assertThat(usage.inactiveFileBytes()).isBetween(0L, usage.memoryBytes());
 
             client.containers().stop(id);
             assertThatThrownBy(() -> client.containers().memoryUsage(id)).isInstanceOf(ContainerdException.class);
+            assertThatThrownBy(() -> client.containers().usage(id)).isInstanceOf(ContainerdException.class);
             int next = client.containers().start(id);
             assertThat(RootlessResourceLimitsIT.limit(next, "cpu.max")).isEqualTo("200000 100000");
             assertThat(RootlessResourceLimitsIT.limit(next, "memory.max")).isEqualTo("268435456");
@@ -182,5 +194,11 @@ class ContainerLifecycleIT extends ContainerdConnectionIT {
                         RemoveOptions.builder().removeSnapshot(true).force(true).build());
             }
         }
+    }
+
+    private static Duration cpuTime(int pid) throws Exception {
+        String micros = RootlessResourceLimitsIT.limit(pid, "cpu.stat").lines()
+                .filter(line -> line.startsWith("usage_usec ")).findFirst().orElseThrow().substring(11);
+        return Duration.of(Long.parseLong(micros), ChronoUnit.MICROS);
     }
 }

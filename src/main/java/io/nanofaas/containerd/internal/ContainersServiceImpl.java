@@ -734,6 +734,11 @@ public final class ContainersServiceImpl implements Containers {
     }
 
     @Override
+    public ContainerUsage usage(String id) {
+        return tasks.usage(id);
+    }
+
+    @Override
     public void updateResources(String id, ResourceUpdate resources) {
         var spec = OciSpecBuilder.withResources(containerOf(id).getSpec(), resources);
         // The task first: a value the runtime refuses must not wait in the spec for the next start.

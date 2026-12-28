@@ -9,7 +9,9 @@ import io.nanofaas.containerd.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 
@@ -17,6 +19,14 @@ import java.util.Optional;
 final class TasksServiceImpl {
 
     private static final Logger log = LoggerFactory.getLogger(TasksServiceImpl.class);
+
+    // Fields of the containerd/cgroups v2 Metrics message.
+    private static final int CPU = 2;
+    private static final int CPU_USAGE_MICROS = 1;
+    private static final int MEMORY = 4;
+    private static final int MEMORY_INACTIVE_FILE = 13;
+    private static final int MEMORY_USAGE = 32;
+    private static final int MEMORY_LIMIT = 33;
 
     private final containerd.services.tasks.v1.TasksGrpc.TasksBlockingStub stub;
     private final containerd.services.containers.v1.ContainersGrpc.ContainersBlockingStub containers;
@@ -108,6 +118,38 @@ final class TasksServiceImpl {
 
     /** The memory the task's cgroup holds, and its limit. */
     MemoryUsage memoryUsage(String containerId) {
+        return measured(containerId, "memory use", (_, metrics) -> {
+            var memory = message(metrics, MEMORY);
+            long used = varint(memory, MEMORY_USAGE);
+            // No limit is the highest unsigned value, which a long reads as -1.
+            long limit = varint(memory, MEMORY_LIMIT);
+            return used <= 0 || !memory.hasField(MEMORY_LIMIT) ? null
+                    : new MemoryUsage(used, limit < 0 ? Long.MAX_VALUE : limit);
+        });
+    }
+
+    /** The CPU time and the memory the task's cgroup has counted. */
+    ContainerUsage usage(String containerId) {
+        return measured(containerId, "usage", (at, metrics) -> {
+            var cpu = message(metrics, CPU);
+            var memory = message(metrics, MEMORY);
+            long used = varint(memory, MEMORY_USAGE);
+            return used <= 0 || !cpu.hasField(CPU_USAGE_MICROS) ? null
+                    : new ContainerUsage(at, Duration.of(varint(cpu, CPU_USAGE_MICROS), ChronoUnit.MICROS), used,
+                            varint(memory, MEMORY_INACTIVE_FILE));
+        });
+    }
+
+    /** The fields of a containerd/cgroups v2 Metrics message, or null when what is looked for is not in them. */
+    private interface Reading<T> {
+        T of(Instant at, UnknownFieldSet metrics) throws InvalidProtocolBufferException;
+    }
+
+    /**
+     * Reads the containerd/cgroups v2 Metrics message of one task. Its fields are read by number: the
+     * message is not part of the containerd API this library vendors.
+     */
+    private <T> T measured(String containerId, String what, Reading<T> reading) {
         containerd.services.tasks.v1.MetricsResponse response;
         try {
             response = stub.metrics(containerd.services.tasks.v1.MetricsRequest.newBuilder()
@@ -115,33 +157,34 @@ final class TasksServiceImpl {
         } catch (StatusRuntimeException e) {
             throw StatusExceptionMapper.map(e, StatusExceptionMapper.ResourceKind.TASK);
         }
-        // containerd leaves out a task it cannot measure. The id is checked here too, so that a use
-        // never belongs to another container whatever the daemon makes of the filter.
-        return response.getMetricsList().stream().filter(metric -> containerId.equals(metric.getId()))
-                .map(metric -> memoryUsage(metric.getData())).filter(memory -> memory.usedBytes() > 0).findFirst()
-                .orElseThrow(() -> new ContainerdException("containerd reports no memory use for " + containerId));
+        for (var metric : response.getMetricsList()) {
+            // containerd leaves out a task it cannot measure. The id is checked here too, so that a use
+            // never belongs to another container whatever the daemon makes of the filter.
+            if (containerId.equals(metric.getId())
+                    && metric.getData().getTypeUrl().endsWith("io.containerd.cgroups.v2.Metrics")) {
+                try {
+                    T found = reading.of(instant(metric.getTimestamp()),
+                            UnknownFieldSet.parseFrom(metric.getData().getValue()));
+                    if (found != null) {
+                        return found;
+                    }
+                } catch (InvalidProtocolBufferException e) {
+                    throw new ContainerdException("containerd reports metrics that cannot be read", e);
+                }
+            }
+        }
+        throw new ContainerdException("containerd reports no " + what + " for " + containerId);
     }
 
-    /**
-     * {@code memory.usage} and {@code memory.usage_limit} of a containerd/cgroups v2 Metrics message, or
-     * no use without one. The field numbers are read directly: the message is not part of the containerd
-     * API this library vendors.
-     */
-    private static MemoryUsage memoryUsage(Any metrics) {
-        var unknown = new MemoryUsage(0, 0);
-        if (!metrics.getTypeUrl().endsWith("io.containerd.cgroups.v2.Metrics")) return unknown;
-        try {
-            var memory = UnknownFieldSet.parseFrom(metrics.getValue()).getField(4).getLengthDelimitedList();
-            if (memory.isEmpty()) return unknown;
-            var fields = UnknownFieldSet.parseFrom(memory.getFirst());
-            var usage = fields.getField(32).getVarintList();
-            var limit = fields.getField(33).getVarintList();
-            if (usage.isEmpty() || limit.isEmpty()) return unknown;
-            // No limit is the highest unsigned value, which a long reads as -1.
-            return new MemoryUsage(usage.getFirst(), limit.getFirst() < 0 ? Long.MAX_VALUE : limit.getFirst());
-        } catch (InvalidProtocolBufferException e) {
-            throw new ContainerdException("containerd reports metrics that cannot be read", e);
-        }
+    private static UnknownFieldSet message(UnknownFieldSet parent, int field) throws InvalidProtocolBufferException {
+        var found = parent.getField(field).getLengthDelimitedList();
+        return found.isEmpty() ? UnknownFieldSet.getDefaultInstance() : UnknownFieldSet.parseFrom(found.getFirst());
+    }
+
+    /** Protobuf leaves out a zero. */
+    private static long varint(UnknownFieldSet message, int field) {
+        var found = message.getField(field).getVarintList();
+        return found.isEmpty() ? 0 : found.getFirst();
     }
 
     /**
